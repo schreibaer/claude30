@@ -6,7 +6,7 @@ Claude30 is a System 7 application for a stock Macintosh SE/30. It replaces ZTer
 - Up to six tabs, each a Claude conversation in its own project on the host, all over one call.
 - Permission requests open a dialog that shows the whole diff, file or command.
 - You can browse a tab's project, read any text file and edit small ones, without spending a Claude turn.
-- The app dials and hangs up the WiFi232 itself.
+- The app dials and hangs up the WiFi232 itself, sets its speed to match Settings and checks at launch that it is on Wi-Fi.
 
 It talks to `bridge.py` with protocol version 2 (see `../PROTOCOL.md`). Update `bridge.py` on the host and the app on the SE/30 together: this app waits for a version 2 bridge and says so after a minute if the bridge is older. The bridge still speaks version 1, so the previous Claude30 build and ZTerm keep working with the new bridge.
 
@@ -37,9 +37,21 @@ The build makes two release files:
 
 **With a disk image:** copy `Claude30.dsk` to a BlueSCSI or SCSI2SD card, or write it to an 800 KB HFS floppy.
 
+## The WiFi232 follows Settings
+
+You no longer need ZTerm to change the WiFi232's speed or to rejoin Wi-Fi. Claude30 talks to the modem itself, with no call up:
+
+- **At launch** it checks that the WiFi232 answers at the speed in Settings (setting it if not), sends `ATC1` to rejoin Wi-Fi, then `ATC?`. The status line and the front tab say "WiFi232 is on Wi-Fi (YourNetwork, 192.168.0.9) at 57,600 baud." If it can't join, an alert names the network ("could not join YourNetwork"); if the modem doesn't answer at any speed, an alert says so. Nothing else happens: it does not dial.
+- **When you change the speed or port in Settings** it finds the speed the WiFi232 answers at now (it tries the old speed first), sends `AT$SB=<new speed>`, waits the 5 seconds the WiFi232 needs to switch, then checks with `AT` at the new speed. While a call is up it waits: Disconnect, then the next Connect switches the modem before it dials.
+- **It never saves.** Claude30 sends no `AT&W`, so the WiFi232 goes back to the speed stored with ZTerm when it loses power. Nothing is lost: at launch, and before a dial that gets no answer from the modem, Claude30 looks for the speed again (it tries the chosen speed, then 57,600, 38,400, 19,200, 115,200, 9,600, 2,400 and 1,200, the WiFi232's factory default).
+- **The bridge is still manual.** Set `./run.sh --baud <speed>` on the host to the same speed, as before.
+- **It can be stopped.** Disconnect (Cmd-D) cancels a check in progress, and Connect during one dials as soon as it has finished well.
+
+The check can take up to about 15 seconds when the modem is at an unexpected speed or off, and the window stays usable meanwhile. 115,200 is skipped on a Mac that can't open it.
+
 ## Using it
 
-1. Open **Edit > Settings…** and check three things: the port (Modem), the speed (57,600, or 115,200, see below) and the dial string (`ATDTbridge`). The dial string goes to the modem exactly as typed.
+1. Open **Edit > Settings…** and check three things: the port (Modem), the speed (57,600, or 115,200, see below) and the dial string (`ATDTbridge`). The dial string goes to the modem exactly as typed. A new speed is sent to the WiFi232 for you (see above), but not saved on it.
 2. Choose **Session > Connect** (Cmd-K). The status line goes from "Dialing…" to "Connected at 57,600".
 3. The first time, a list of the host's projects opens. Pick one and click **Open**. It opens in a tab named after the project.
 4. Type a prompt and press **Return**, or click **Send**.
@@ -180,8 +192,8 @@ The SE/30's serial hardware can drop bytes at 57,600 baud. Prove the link before
 1. On the host, run `./run.sh --demo`, which spends no tokens.
 2. On the SE/30, choose **Session > Link Test…**. Enter a duration (60 minutes) and click Start.
 3. The test dials, opens the first project, sends a fixed prompt to the demo again and again, and counts bytes, lines and serial errors. It ends after the duration, or when you press Cmd-period or Stop. Its summary goes into the transcript.
-4. If it reports serial errors at 57,600, repeat at 38,400, then at 19,200. Each time, set the same speed in three places: the Settings dialog, `run.sh --baud`, and the WiFi232's own serial speed.
-5. To try the other way, 115,200, set the same three places (`AT$SB=115200` then `AT&W` on the WiFi232, `./run.sh --demo --baud 115200`, Settings) and run the test again. Turn AppleTalk and virtual memory off first. The summary now ends with bytes per second, so you can compare the speeds.
+4. If it reports serial errors at 57,600, repeat at 38,400, then at 19,200. Each time, set the same speed in the Settings dialog (the WiFi232 follows it) and in `run.sh --baud`.
+5. To try the other way, 115,200, choose it in Settings (Claude30 sets the WiFi232 without saving it), start `./run.sh --demo --baud 115200` and run the test again. Turn AppleTalk and virtual memory off first. The summary now ends with bytes per second, so you can compare the speeds.
 
 Record the results here:
 
