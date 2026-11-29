@@ -6,6 +6,7 @@ receives so a test can wait for them. Standard library only.
 """
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,69 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BRIDGE = os.path.join(HERE, "..", "bridge.py")
+
+
+class _SocketFile:
+    """File-like reads and writes on a socket, as a pipe's ends are."""
+
+    def __init__(self, sock):
+        self.sock = sock
+
+    def read(self, n=1):
+        try:
+            return self.sock.recv(n)
+        except OSError:
+            return b""
+
+    read1 = read
+
+    def write(self, data):
+        try:
+            self.sock.sendall(data)
+        except OSError:
+            raise BrokenPipeError
+
+    def flush(self):
+        pass
+
+    def close(self):
+        try:
+            self.sock.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+
+
+class _SocketProc:
+    """Stands in for the bridge Popen when a Client talks over a socket."""
+
+    def __init__(self, sock):
+        self.sock = sock
+        self.stdin = self.stdout = _SocketFile(sock)
+        self.stderr = _NoStderr()
+
+    def poll(self):
+        return None
+
+    def kill(self):
+        # shutdown first: close() alone sends no FIN while a thread is in recv
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self.sock.close()
+
+    def wait(self, timeout=None):
+        return 0
+
+
+class _NoStderr:
+    def read1(self, n):
+        return b""
+
+    read = read1
+
+    def close(self):
+        pass
 
 
 class Client:
@@ -31,15 +95,28 @@ class Client:
         self.p = subprocess.Popen([sys.executable, "-u", script, "--baud", "0", *bridge_args],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, env=e, bufsize=0)
+        self.auto_ack = auto_ack
+        self._start()
+
+    def _start(self):
         self.lines = []            # every line received, as bytes, in order
         self.raw = bytearray()
         self.cond = threading.Condition()
         self.eof = False
-        self.auto_ack = auto_ack
         self.ws = 0
         self.stderr = b""
         threading.Thread(target=self._reader, daemon=True).start()
         threading.Thread(target=self._stderr, daemon=True).start()
+
+    @classmethod
+    def over_socket(cls, sock, auto_ack=True):
+        """A client on a connected socket (the bridge's --listen mode)."""
+        self = cls.__new__(cls)
+        self.p = _SocketProc(sock)
+        self.state_dir = None
+        self.auto_ack = auto_ack
+        self._start()
+        return self
 
     def _stderr(self):
         while True:

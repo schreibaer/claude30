@@ -3,13 +3,12 @@
 Use Claude Code from a Macintosh SE/30 through a WiFi232 modem.
 
 ```
-SE/30 (ZTerm) -> WiFi232 -> Wi-Fi -> socat on your Mac -> bridge.py -> Claude
+SE/30 (ZTerm) -> WiFi232 -> Wi-Fi -> bridge.py (listening) on your Mac -> Claude
 ```
 
 ## Setup on the Mac
 
 ```sh
-brew install socat
 mkdir -p ~/se30bridge && cd ~/se30bridge     # put bridge.py + run.sh here
 python3 -m venv .venv
 .venv/bin/pip install claude-agent-sdk
@@ -26,11 +25,13 @@ The bridge uses the same login as your `claude` command. Run `claude` once in a 
 ./run.sh --projects ~/code            # Claude30 tabs: any folder in ~/code is a project
 ```
 
-`run.sh` listens on port 2324 and only accepts connections from the WiFi232 (192.168.0.9). Every call starts its own bridge. Log messages appear in the Terminal window where you started it.
+`run.sh` listens on port 2324 and only accepts connections from the WiFi232 (192.168.0.9). Every call starts its own bridge. Log messages appear in the Terminal window where you started it. macOS may ask once whether Python may accept incoming connections: allow it.
+
+`run.sh` is one line. You can run the same thing yourself: `.venv/bin/python bridge.py --listen 2324 --allow 192.168.0.9 --projects ~/code`. `--listen [HOST:]PORT` makes the bridge accept calls itself; `--allow IP` (an address or a CIDR range, repeatable) says who may call, and replaces the default 192.168.0.9. The folder may have spaces in its path.
 
 ### When Wi-Fi drops
 
-The WiFi232 makes one call at a time, so a new call means the last one is over. The new bridge ends the old one (you see `ending the previous call` in the log), so nothing is left running on the Mac and you never need to kill a bridge by hand. Claude30 also sends a heartbeat; a bridge that hears nothing from it for `--idle-timeout` seconds (default 180) ends the call by itself. `run.sh` turns on TCP keepalive too, which helps ZTerm calls.
+The WiFi232 makes one call at a time, so a new call means the last one is over. The new bridge ends the old one (you see `ending the previous call` in the log), so nothing is left running on the Mac and you never need to kill a bridge by hand. Claude30 also sends a heartbeat; a bridge that hears nothing from it for `--idle-timeout` seconds (default 180) ends the call by itself. The listening bridge turns on TCP keepalive too, which helps ZTerm calls.
 
 Claude30 redials by itself and its tabs pick up their conversations where they were (tabs only; ZTerm and the v1 app start fresh each call). The bridge keeps what it needs in `~/.se30bridge` (`--state-dir`): `call.lock`, and `sessions.json`, which maps each tab's resume token to its Claude conversation. A token only resumes conversations the bridge started, in the project it started them in, and is forgotten after 30 days unused or when the tab is closed. Two SE/30 setups on one Mac need different `--state-dir`s, or each call would end the other's.
 

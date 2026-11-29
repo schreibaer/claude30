@@ -11,7 +11,7 @@ Claude30 is a System 7 application for a stock Macintosh SE/30. It replaces ZTer
 It talks to `bridge.py` with protocol version 2 (see `../PROTOCOL.md`). Update `bridge.py` on the host and the app on the SE/30 together: this app waits for a version 2 bridge and says so after a minute if the bridge is older. The bridge still speaks version 1, so the previous Claude30 build and ZTerm keep working with the new bridge.
 
 ```
-SE/30 (Claude30) -> WiFi232 -> Wi-Fi -> socat (run.sh) -> bridge.py -> Claude
+SE/30 (Claude30) -> WiFi232 -> Wi-Fi -> bridge.py --listen (run.sh) -> Claude
 ```
 
 ## What you need

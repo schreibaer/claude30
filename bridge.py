@@ -28,13 +28,16 @@ import errno
 import fcntl
 import fnmatch
 import hashlib
+import ipaddress
 import json
 import os
 import re
 import secrets
+import socket
 import shutil
 import signal
 import stat
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -147,7 +150,12 @@ class Link:
                     raise EOFError
 
     async def read(self, n=256):
-        data = await self.reader.read(n)
+        try:
+            data = await self.reader.read(n)
+        except OSError:
+            # A socket on fd 0 (listener mode) reports a peer reset or a
+            # keepalive timeout as an error; it ends the call like EOF.
+            raise EOFError
         if not data:
             raise EOFError
         return data
@@ -4401,6 +4409,107 @@ async def main_async(args):
                 await session.stop()
 
 
+# --------------------------------------------------------------------------
+# Listener mode: accept the WiFi232's calls, one bridge process per call
+# --------------------------------------------------------------------------
+
+CALL_MARKER = "SE30_CALL"      # set in the environment of a per-call bridge
+DEFAULT_ALLOW = "192.168.0.9"
+
+
+def set_keepalive(sock):
+    """TCP keepalive (idle 60 s, interval 20 s, 3 probes) so a call the
+    WiFi232 left half open when its Wi-Fi dropped is seen to end. Options the
+    OS does not offer are skipped."""
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+    idle = getattr(socket, "TCP_KEEPIDLE", None) or getattr(socket, "TCP_KEEPALIVE", None)
+    for opt, value in ((idle, 60),
+                       (getattr(socket, "TCP_KEEPINTVL", None), 20),
+                       (getattr(socket, "TCP_KEEPCNT", None), 3)):
+        if opt is not None:
+            with contextlib.suppress(OSError):
+                sock.setsockopt(socket.IPPROTO_TCP, opt, value)
+
+
+def parse_listen(text):
+    """'[HOST:]PORT' -> (host, port); HOST defaults to every IPv4 interface."""
+    host, sep, port = text.rpartition(":")
+    if not sep:
+        host = ""
+    try:
+        number = int(port)
+    except ValueError:
+        number = -1
+    if not 0 <= number <= 65535:
+        raise ValueError("expected [HOST:]PORT")
+    return host or "0.0.0.0", number
+
+
+def listen_main(args, argv):
+    """Supervisor: accept, check the caller's address, start one ordinary
+    bridge per call with the socket as its stdin and stdout (what socat's
+    EXEC did). Never takes the call lock; each call's bridge does."""
+    host, port = args.listen_addr
+    try:
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind((host, port))
+        srv.listen(5)
+    except OSError as e:
+        log(f"cannot listen on {host}:{port}: {e.strerror or e}")
+        return 1
+    srv.settimeout(1.0)
+    port = srv.getsockname()[1]
+    log(f"listening on port {port} for {', '.join(str(n) for n in args.allow_nets)}"
+        "  (ctrl-C to stop)")
+    stop = []
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda *_: stop.append(1))
+    cmd = [sys.executable, "-u", os.path.abspath(__file__), *argv]
+    env = dict(os.environ, **{CALL_MARKER: "1"})
+    kids = []
+    while not stop:
+        kids = [k for k in kids if k.poll() is None]    # poll() reaps
+        try:
+            conn, peer = srv.accept()
+        except socket.timeout:
+            continue
+        except OSError:
+            if stop:
+                break
+            continue
+        try:
+            ip = ipaddress.ip_address(peer[0])
+            if not any(ip in net for net in args.allow_nets):
+                log(f"refused a call from {peer[0]} (not in the allowed list)")
+                continue
+            log(f"call from {peer[0]}")
+            set_keepalive(conn)
+            conn.setblocking(True)
+            kids.append(subprocess.Popen(cmd, env=env, stdin=conn.fileno(),
+                                         stdout=conn.fileno()))
+        except OSError as e:
+            log(f"could not start the call: {e}")
+        finally:
+            conn.close()
+    srv.close()
+    live = [k for k in kids if k.poll() is None]
+    if live:
+        log("waiting for the call to end")
+    for k in live:
+        with contextlib.suppress(ProcessLookupError):
+            k.terminate()
+    end = time.monotonic() + float(os.environ.get("SE30_EVICT_WAIT", "12") or 12)
+    for k in live:
+        try:
+            k.wait(max(0.0, end - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError):
+                k.kill()
+            k.wait()
+    return 0
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--cwd", default=None,
@@ -4437,7 +4546,14 @@ def main():
     p.add_argument("--state-dir", default="~/.se30bridge",
                    help="where the bridge keeps its call lock and resume records "
                         "(one call at a time per folder)")
+    p.add_argument("--listen", metavar="[HOST:]PORT", default=None,
+                   help="accept the WiFi232's calls on this TCP port, one bridge "
+                        "process per call (instead of socat)")
+    p.add_argument("--allow", action="append", metavar="IP", default=None,
+                   help=f"with --listen: callers allowed, IP or CIDR (repeatable; "
+                        f"default {DEFAULT_ALLOW})")
     args = p.parse_args()
+    is_call = bool(os.environ.pop(CALL_MARKER, ""))
     args.models = [m for item in args.models for m in item.split(",") if m]
     if (not args.models or len(args.models) > MAX_MODELS
             or not all(MODEL_NAME.match(m) and m != "-" for m in args.models)):
@@ -4448,6 +4564,17 @@ def main():
     if args.cwd:
         args.cwd = os.path.abspath(os.path.expanduser(args.cwd))
     args.projects = [os.path.abspath(os.path.expanduser(d)) for d in args.projects or []]
+    if args.listen and not is_call:
+        try:
+            args.listen_addr = parse_listen(args.listen)
+        except ValueError as e:
+            p.error(f"--listen: {e}")
+        try:
+            args.allow_nets = [ipaddress.ip_network(a, strict=False)
+                               for a in args.allow or [DEFAULT_ALLOW]]
+        except ValueError as e:
+            p.error(f"--allow: {e}")
+        raise SystemExit(listen_main(args, sys.argv[1:]))
     args.call_lock = take_call_lock(args.state_dir)
     try:
         asyncio.run(main_async(args))
