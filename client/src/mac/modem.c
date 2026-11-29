@@ -243,12 +243,6 @@ static void port_error_text(OSErr err, char *out, long cap)
         snprintf(out, (size_t)cap, "The %s port could not be opened (error %d).", which, err);
 }
 
-static void cfg_send(void *ctx, const char *data, long len)
-{
-    (void)ctx;
-    serial_write(data, len);
-}
-
 /* Reopens the port at a speed; the answer goes straight back to the core. */
 static void cfg_port(void *ctx, long baud)
 {
@@ -935,7 +929,7 @@ void session_init(void)
     char name[64];
     Tab *t;
     proto_init(&gProto, on_event, on_send, NULL);
-    modemcfg_init(&gCfg, cfg_send, cfg_port, cfg_done, cfg_step, NULL);
+    modemcfg_init(&gCfg, on_send, cfg_port, cfg_done, cfg_step, NULL);
     /* The remembered tabs come back with empty transcripts; Connect opens
        them. */
     for (i = 0; i < gPrefs.ntabs; i++) {

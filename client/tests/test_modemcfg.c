@@ -251,8 +251,10 @@ static void test_hint_is_tried_first(void)
     CHECK_EQ_LONG(h.res.outcome, MC_OK_SPEED);
     CHECK_EQ_LONG(h.res.baud, 38400);
     CHECK_EQ_LONG(h.res.switched, 1);
-    CHECK_EQ_LONG(h.opens[1], 38400);                /* the reopen after AT$SB */
-    CHECK_EQ_LONG(h.nopens, 2);
+    CHECK_EQ_LONG(h.opens[1], 38400);                /* can this Mac open the target? */
+    CHECK_EQ_LONG(h.opens[2], 57600);                /* back to the modem for AT$SB */
+    CHECK_EQ_LONG(h.opens[3], 38400);                /* the reopen after AT$SB */
+    CHECK_EQ_LONG(h.nopens, 4);
     CHECK(strstr(h.sent, "+++") == NULL);            /* no wasted hangup at the wrong speed */
 
     /* A wrong hint costs one probe; the target and the rest follow. */
@@ -338,6 +340,28 @@ static void test_stuck(void)
     modemcfg_text(&h.res, text, sizeof(text));
     CHECK(strstr(text, "did not switch to 38,400") != NULL);
     CHECK(strstr(text, "19,200") != NULL);
+}
+
+static void test_stuck_with_hint(void)
+{
+    reset(19200);
+    h.ignore_sb = 1;
+    modemcfg_start(&cfg, 38400, 0, 19200, now);      /* the hint is where it really is */
+    run_until_done(6000);
+    CHECK_EQ_LONG(h.res.outcome, MC_FAIL_STUCK);
+    CHECK_EQ_LONG(h.res.baud, 19200);
+}
+
+static void test_hint_target_unavailable(void)
+{
+    /* Found at the hint: the target is tested before AT$SB strands the modem. */
+    reset(57600);
+    h.unavailable = 115200;
+    modemcfg_start(&cfg, 115200, 0, 57600, now);
+    run_until_done(5000);
+    CHECK_EQ_LONG(h.res.outcome, MC_FAIL_UNAVAILABLE);
+    CHECK_EQ_LONG(h.res.baud, 57600);
+    CHECK(!sent_has("AT$SB"));
 }
 
 static void test_unavailable_speed(void)
@@ -587,6 +611,8 @@ int main(void)
     test_no_modem();
     test_refused();
     test_stuck();
+    test_stuck_with_hint();
+    test_hint_target_unavailable();
     test_unavailable_speed();
     test_port_error();
     test_deferred_port_answer();

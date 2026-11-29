@@ -170,7 +170,12 @@ static void found_at(ModemCfg *c, long baud, unsigned long now)
         settled(c, now);
     else if (c->target_unavailable)
         finish(c, MC_FAIL_UNAVAILABLE);
-    else
+    else if (!c->target_tried) {
+        /* Found at the hint before the target was ever opened: make sure this
+           Mac can open the target before AT$SB moves the modem there. */
+        c->testing_target = 1;
+        begin_open(c, c->target);
+    } else
         send_sb(c, now);
 }
 
@@ -193,6 +198,8 @@ void modemcfg_start(ModemCfg *c, long target, int want_wifi, long hint, unsigned
     c->hang_idx = -1;
     c->hungup = 0;
     c->target_unavailable = 0;
+    c->target_tried = 0;
+    c->testing_target = 0;
     c->found = 0;
     c->cur = 0;
     c->switched = 0;
@@ -212,6 +219,19 @@ void modemcfg_port_result(ModemCfg *c, int result, long err, unsigned long now)
         finish(c, MC_FAIL_PORT);
         return;
     }
+    if (c->testing_target == 1) {
+        if (result == MC_PORT_UNAVAILABLE)
+            c->target_unavailable = 1;
+        c->target_tried = 1;
+        c->testing_target = 2;
+        begin_open(c, c->cur);           /* back to where the modem answers */
+        return;
+    }
+    if (c->testing_target == 2) {
+        c->testing_target = 0;
+        found_at(c, c->cur, now);
+        return;
+    }
     if (c->opening_target) {
         c->opening_target = 0;
         if (result == MC_PORT_UNAVAILABLE) {
@@ -224,6 +244,8 @@ void modemcfg_port_result(ModemCfg *c, int result, long err, unsigned long now)
         sends(c, "\rAT\r");
         return;
     }
+    if (c->order[c->idx] == c->target)
+        c->target_tried = 1;
     if (result == MC_PORT_UNAVAILABLE) {
         if (c->order[c->idx] == c->target)
             c->target_unavailable = 1;
@@ -376,7 +398,7 @@ void modemcfg_tick(ModemCfg *c, unsigned long now)
             c->reprobe = 1;
             c->hungup = 1;
             c->found = 0;
-            c->idx = 0;
+            c->idx = -1;                 /* next_probe starts at order[0], the hint */
             next_probe(c);
         }
         break;

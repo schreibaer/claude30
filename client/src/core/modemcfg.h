@@ -88,6 +88,8 @@ typedef struct {
     int hang_idx;                /* the first speed the port opened at: +++/ATH is tried there */
     int hungup;                  /* the +++/ATH was tried */
     int target_unavailable;      /* this Mac can't open the target speed */
+    int target_tried;            /* the target speed was opened once (or refused) */
+    int testing_target;          /* 1: opening the target to test it, 2: reopening cur after */
     long cur;                    /* where the modem answers, once found */
     int found;
     int switched;
