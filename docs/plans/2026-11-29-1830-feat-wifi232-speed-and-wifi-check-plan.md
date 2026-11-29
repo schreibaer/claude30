@@ -46,7 +46,7 @@ Today the Mac's speed and the WiFi232's speed are set in two places (three with 
 - R1. When Settings is closed with OK and the speed or the port changed, and no call is up, Claude30 sets the WiFi232 to the new speed without saving it, then shows the result: a line in the front tab and the status line on success ("WiFi232 set to 38,400 baud (not saved)"), a note alert on failure.
 - R2. If the speed changes during a call (or while a redial is pending), nothing is sent to the modem until the link is idle. The next Connect, manual or automatic redial, first sets the WiFi232's speed, then dials.
 - R3. At launch Claude30 checks the WiFi232's speed (as in R1, setting it if it differs), sends `ATC1`, then `ATC?`, and reports one of these:
-  - Success: "WiFi232 is on Wi-Fi at 57,600 baud." (status line and front tab, if one is open).
+  - Success: "WiFi232 is on Wi-Fi (MyNetwork, 192.168.0.9) at 57,600 baud." (status line and front tab, if one is open). The network name and address come from `ATC1`'s `CONNECTED TO` and `IP ADDRESS:` lines; if either is missing, that part is left out.
   - Wi-Fi failed: a note alert, "The WiFi232 answers but could not join Wi-Fi. Check its SSID and password in ZTerm (AT$SSID, AT$PASS)."
   - No modem: a note alert, "The WiFi232 does not answer at any speed. Check the port, the cable and its power."
   - Status unknown (`ATC?` answered `ERROR` or nothing): a line, "WiFi232 answers at 57,600 baud; its Wi-Fi status is unknown." No alert, since the firmware may simply lack `ATC?`.
@@ -73,7 +73,6 @@ Today the Mac's speed and the WiFi232's speed are set in two places (three with 
 
 - Telling the bridge the link speed (a client-to-bridge `!BAUD n` line after a `baud` word in `#OK`, per `docs/solutions/architecture-patterns/protocol-v2-new-bridge-lines-need-client-opt-in.md`), which would remove the `run.sh --baud` step.
 - A Settings checkbox to skip the launch check, if `ATC1` at every launch turns out to be unwelcome (for example when ZTerm-only use is common).
-- Showing the WiFi232's IP and SSID from `ATI`. Its line format isn't documented.
 
 ---
 
@@ -84,7 +83,7 @@ Today the Mac's speed and the WiFi232's speed are set in two places (three with 
 - KTD1. **A separate core module, not more states in `protocol.c`.** Setup happens while the link is `ST_IDLE` and has no sessions, flow control or handshake, so mixing it into the protocol core would add states every other path has to skip. `modemcfg.c` follows the core's pattern: portable C, fed received bytes and ticks, answering with bytes to send and with actions. It reuses `LineBuf` (`client/src/core/linebuf.h`) for lines, and the same matching as `dialing_line` in `protocol.c` (exact `OK`, prefix `ERROR`, ignore the echo). It has its own host test.
 - KTD2. **Probe by reopening the port.** The core asks the shell for "port at speed S". The shell runs `serial_close()` then `serial_open(gPrefs.port, S)`, so 115,200 goes through the existing driver/chip-clock route (`serial.c`, `speedroute.c`) unchanged and the chip is handed back on close. At each speed the core sends `\rAT\r` and waits `T_PROBE` (about 1 s) for `OK`. The first speed tried gets one extra step on no answer: guard, `+++`, guard, `ATH`, then `AT` again, as `protocol.c`'s hangup does, in case the WiFi232 is still in a call from a crashed session.
 - KTD3. **Switch, then confirm at the new speed; don't depend on the `AT$SB` reply.** The guide says the speed changes five seconds after `AT$SB`, and it doesn't say whether the reply comes at the old or the new speed. So after sending `AT$SB=<n>` at the found speed, the core ignores input for `T_SWITCH` (6 s), asks the shell for the new speed, and sends `AT` up to three times (`T_PROBE` each). Only an `OK` at the new speed counts as success. An immediate `ERROR` at the old speed means the firmware refused that speed and becomes a failure ("The WiFi232 refused 115,200 baud"). If no `OK` comes at the new speed, the core probes again from the old speed, so the person is told the speed the WiFi232 is really at.
-- KTD4. **Wi-Fi status from `ATC?`, not from `ATC1`'s text.** The guide gives no exact `ATC1` output, but documents `ATC?` as `0`/`1`. After `ATC1` the core waits for `OK`/`ERROR` or `T_WIFI` (20 s; joining can take a while), then sends `ATC?` and reads the first line that is exactly `0` or `1`. `ATC1`'s own lines go to the debug log (`log.c`) only, so U5 can record the real wording for later.
+- KTD4. **Wi-Fi status from `ATC?`; network details from `ATC1`'s text.** The person confirmed the output on their WiFi232 (2026-11-29). `ATC1` prints `CONNECTING TO SSID <ssid>` followed by dots on the same line, then on success `CONNECTED TO <ssid>`, `IP ADDRESS: <ip>` and `OK`. `ATC?` prints `1` then `OK`. The core keeps the text after `CONNECTED TO ` (up to 32 characters) and after `IP ADDRESS: ` (up to 15) for the success line. It treats the `CONNECTING…` line as progress only: the dots arrive without a line end for several seconds, and the core must not time out on them or mistake them for an answer (`LineBuf` holds the partial line). After `ATC1`'s `OK`/`ERROR`, or `T_WIFI` (20 s), it sends `ATC?` and reads the first line that is exactly `0` or `1`. That answer decides success, so an unseen failure wording can't count as a success. The failure text of `ATC1` has not been seen yet; its lines go to the debug log (`log.c`) so U5 can record it.
 - KTD5a. **Every idle-state guard in the shell must know about setup.** Setup runs while `gProto.state == ST_IDLE`, and today several places treat "idle with the port open" as leftover and act on it: the port close at the end of `session_pump` (`if (gProto.state == ST_IDLE && serial_is_open()) serial_close();`), the close in `session_deferred`'s failed-alert branch, `session_connect` (checks only `ST_IDLE`), `redial_now` via the countdown in `session_pump`, and the menu enable tests in `main.c` (`kConnectItem`, `kDisconnectItem`). A `session_setup_active()` flag gates each of these: no idle close while setup holds the port, Connect records "dial when done", a due redial waits until setup ends (its countdown resumes from `MC_DONE`), and Disconnect is enabled. `proto_tick` keeps running and is harmless while idle.
 - KTD5b. **The "modem does not answer" case gets its own marker in the core.** Matching alert text in the shell is fragile. `fail_to_idle` in `protocol.c` already knows this case (`dial_phase == 0` after `at_retry`), so the core records a `fail_kind` (`FAIL_NO_MODEM`, else `FAIL_OTHER`) on the `Proto` before `EV_DIAL_FAILED`. The event, its text and `PROTOCOL.md` don't change. On `EV_DIAL_FAILED` with `FAIL_NO_MODEM` and the one-shot flag clear, the shell sets the flag, runs setup (no Wi-Fi step), and dials again on success. This does not count as a redial attempt: `gRedial.attempt` is unchanged, and if setup fails the shell continues exactly as `EV_DIAL_FAILED` does today (`redial_failed` when `gRedial.active`, else the Redial alert). The one-shot flag clears on `EV_CONNECTED` and on any manual Connect, so each Connect gets at most one setup retry.
 - KTD5c. **Setup reports how each port open went.** The shell answers every `MC_PORT` with `modemcfg_port_result(err)`. `kSpeedUnavailableErr` means "skip this speed" (so 115,200 drops out of the probe without the refusal alert, and a target of 115,200 on such a Mac fails with the existing "This Mac can't set 115,200 baud" text). Any other error ends setup with FAIL(port) and the existing `open_port` wording. `can_115k` is dropped from `modemcfg_start`.
@@ -123,7 +122,7 @@ cfg.action:  MC_SEND(text) | MC_PORT(speed) | MC_DONE(result, speed)
 
 ### Assumptions
 
-- The person's WiFi232 runs the biosrhythm firmware described in the user's guide: `AT$SB` takes effect five seconds later without a reboot, `ATC?` answers `0`/`1`, and echo and verbose result codes are on by default. The guide is ambiguous on the reply speed, so KTD3 doesn't rely on it.
+- The person's WiFi232 runs the biosrhythm firmware described in the user's guide: `AT$SB` takes effect five seconds later without a reboot, and echo and verbose result codes are on by default. The guide is ambiguous on the reply speed, so KTD3 doesn't rely on it. `ATC1` and `ATC?` output is confirmed by the person (KTD4).
 - Sending `AT` at a wrong speed reaches the WiFi232 as noise in command mode and at worst gives `ERROR` or nothing. It never changes a setting.
 - `ATC1` while already on Wi-Fi rejoins, which is the refresh the person asked for. It doesn't drop anything, since no call is up at launch.
 
@@ -131,7 +130,7 @@ cfg.action:  MC_SEND(text) | MC_PORT(speed) | MC_DONE(result, speed)
 
 - **Probing time.** Worst case (no modem) is eight speeds × about 1.2 s (port reopen plus `T_PROBE`), plus one hangup on the first speed (two 1.2 s guards plus `T_ATH`, 3 s), around 15 s. A launch check that reaches the Wi-Fi step can add up to `T_WIFI` (20 s) plus `ATC?`. It runs in the background, the status line names the step, and Cmd-D cancels it.
 - **Reopening at 115,200 on the SE/30** writes WR4/WR11/WR14 again each time. That is the same write already proven on the person's machine ("(chip clock)"), and `serial_close` hands the chip back each time.
-- **Firmware wording differs.** If `ATC?` isn't supported, the core gets `ERROR` and reports "Wi-Fi status unknown" rather than a false success. U5 records the real output.
+- **`ATC1`'s failure wording is unknown.** Success is decided by `ATC?`, so this only affects how much detail the failure alert can give. U5 records the real failure lines.
 - **The bridge's speed** still has to match `run.sh --baud`. The success line after a speed change says so ("Set run.sh --baud to match").
 
 ### Sources
@@ -158,7 +157,8 @@ cfg.action:  MC_SEND(text) | MC_PORT(speed) | MC_DONE(result, speed)
   - Modem in a call at the first speed: no `OK`, then `+++`/`ATH` with silent guards, then `OK`.
   - No modem at all → FAIL(no modem) after the last speed. `can_115k = 0` skips 115,200.
   - Echo on: `AT` echoed before `OK` still matches; a `0` echoed in `ATC?` is not read as the answer.
-  - Wi-Fi: `ATC?` → `1` gives on-Wi-Fi; `0` gives not on Wi-Fi; `ERROR` gives unknown; `ATC1` silent until `T_WIFI` still sends `ATC?`.
+  - Wi-Fi with the confirmed output: `CONNECTING TO SSID Home` then dots arriving over 5 s with no line end, then `CONNECTED TO Home`, `IP ADDRESS: 192.168.0.9`, `OK`, then `ATC?` → `1`, `OK`: on Wi-Fi, with network "Home" and address "192.168.0.9". A 40-character SSID is cut to 32.
+  - Wi-Fi: `ATC?` → `1` without `CONNECTED TO` lines gives on-Wi-Fi with no details; `0` gives not on Wi-Fi; `ERROR` gives unknown; `ATC1` silent until `T_WIFI` still sends `ATC?`.
   - Cancel mid-step leaves no pending action.
   - `modemcfg_port_result(kSpeedUnavailableErr)` on 115,200 while probing moves to the next speed; on a 115,200 target it fails with the refusal outcome; any other error fails with FAIL(port).
 
@@ -193,7 +193,7 @@ cfg.action:  MC_SEND(text) | MC_PORT(speed) | MC_DONE(result, speed)
 - Press Cmd-D during the launch check: it stops, the port closes, Connect still works.
 - Press Connect during the launch check: it dials once the check finishes.
 - Power-cycle the WiFi232 (it returns to its stored speed), Connect: R5 finds it, switches, dials.
-- Note the exact lines `ATC1` and `ATC?` print (from the debug log) for `client/README.md`.
+- Note the exact lines `ATC1` prints when joining fails (from the debug log) for `client/README.md`.
 
 ---
 
