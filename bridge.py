@@ -2,8 +2,8 @@
 """
 se30bridge - talk to Claude Code from a Macintosh SE/30 (or any dumb terminal).
 
-Runs on the modern host. stdin/stdout are the serial link (socat hands us the
-TCP connection from the WiFi232). Two modes:
+Runs on the modern host. stdin/stdout are the serial link (with --listen, the bridge
+accepts the WiFi232's TCP call itself and starts one bridge per call). Two modes:
 
   tty mode  (default) - for ZTerm or any VT100/dumb terminal. Human readable,
                         80-col wrapped, pager, single-key permission prompts.
@@ -4564,6 +4564,8 @@ def main():
     if args.cwd:
         args.cwd = os.path.abspath(os.path.expanduser(args.cwd))
     args.projects = [os.path.abspath(os.path.expanduser(d)) for d in args.projects or []]
+    if args.allow and not args.listen:
+        p.error("--allow only works with --listen")
     if args.listen and not is_call:
         try:
             args.listen_addr = parse_listen(args.listen)
