@@ -1,0 +1,34 @@
+# Claude30 bridge on a Raspberry Pi. See "Run it on a Raspberry Pi" in README.md.
+#   cp bridge.env.example .env     # then edit .env (it is git-ignored)
+#   mkdir -p data                  # as the user that will own it (PUID:PGID)
+#   docker compose up -d
+services:
+  bridge:
+    image: ghcr.io/schreibaer/claude30-bridge:latest
+    # The Pi's own network, so the bridge's --allow check sees the WiFi232's real address.
+    network_mode: host
+    init: true                 # reaps Claude Code's child processes, forwards SIGTERM
+    restart: unless-stopped
+    stop_grace_period: 20s     # longer than the bridge's own 12 s wait for a call to end
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      # Empty is allowed so `docker compose run ... claude setup-token` works before you have a token.
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+    volumes:
+      # Missing folders fail loudly instead of being created as root.
+      - type: bind
+        source: ${DATA_DIR:-./data}
+        target: /home/bridge
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${PROJECTS_DIR:?set PROJECTS_DIR to the folder holding your projects}
+        target: /projects
+        bind: { create_host_path: false }
+    # Same options run.sh uses. Add more at the end, e.g. --files ro, --max-sessions 3, --demo.
+    command:
+      - --listen
+      - "${PORT:-2324}"
+      - --allow
+      - "${WIFI232_IP:-192.168.0.9}"
+      - --projects
+      - /projects
