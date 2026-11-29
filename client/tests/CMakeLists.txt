@@ -27,11 +27,12 @@ add_library(core STATIC
     ${CORE}/find.c
     ${CORE}/usage.c
     ${CORE}/rules.c
-    ${CORE}/speedroute.c)
+    ${CORE}/speedroute.c
+    ${CORE}/modemcfg.c)
 target_include_directories(core PUBLIC ${CORE})
 
 enable_testing()
-foreach(t test_linebuf_prompt test_protocol test_batch test_mdstyle test_files test_mascot test_promptmarks test_heartbeat test_agentline test_permsum test_fold test_chatlabel test_usage test_rules test_find test_speedroute)
+foreach(t test_linebuf_prompt test_protocol test_batch test_mdstyle test_files test_mascot test_promptmarks test_heartbeat test_agentline test_permsum test_fold test_chatlabel test_usage test_rules test_find test_speedroute test_modemcfg)
     add_executable(${t} ${t}.c)
     target_link_libraries(${t} core)
     target_compile_definitions(${t} PRIVATE FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")

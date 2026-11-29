@@ -247,6 +247,23 @@ static void test_dial_failures(void)
     tick(T_AT);
     CHECK_EQ_LONG(P.state, ST_IDLE);
     CHECK(find(EV_DIAL_FAILED) >= 0);
+    /* The shell checks the modem's speed only when it never answered. */
+    CHECK_EQ_LONG(P.fail_kind, FAIL_NO_MODEM);
+
+    /* Other failures leave the kind at "other", even after a no-answer one. */
+    clear_rec();
+    proto_connect(&P, "ATDTbridge", now);
+    feed("OK\r\nNO CARRIER\r\n");
+    CHECK(find(EV_DIAL_FAILED) >= 0);
+    CHECK_EQ_LONG(P.fail_kind, FAIL_OTHER);
+    reset();
+    proto_connect(&P, "ATDTbridge", now);
+    feed("OK\r\nCONNECT\r\n");
+    tick(T_HANDSHAKE);
+    tick(T_GUARD * 2);
+    feed("OK\r\n");
+    CHECK(find(EV_DIAL_FAILED) >= 0);
+    CHECK_EQ_LONG(P.fail_kind, FAIL_OTHER);
 }
 
 static void test_open_and_close(void)
