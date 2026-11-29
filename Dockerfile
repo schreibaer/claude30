@@ -1,5 +1,8 @@
 # Claude30 bridge for a 64-bit Raspberry Pi (or any amd64/arm64 Linux host).
 # The Claude Code CLI comes inside the claude-agent-sdk wheel, so no Node is needed.
+# The build only checks that the CLI is present: it is a Bun program that crashes
+# under QEMU, so it cannot be run while the amd64 image is built by emulation
+# (tools/docker-smoke.py runs it on the native arm64 build).
 #   docker build --build-arg SDK_VERSION=<version> -t claude30-bridge .
 FROM python:3.12-slim-bookworm
 
@@ -14,7 +17,7 @@ RUN apt-get update \
  && : "${SDK_VERSION:?build with --build-arg SDK_VERSION=<claude-agent-sdk version>}" \
  && pip install --no-cache-dir "claude-agent-sdk==${SDK_VERSION}" \
  && ln -s "$(python -c 'import claude_agent_sdk, os; print(os.path.join(os.path.dirname(claude_agent_sdk.__file__), "_bundled", "claude"))')" /usr/local/bin/claude \
- && claude --version \
+ && test -x /usr/local/bin/claude \
  && useradd --uid 1000 --create-home --home-dir /home/bridge --shell /usr/sbin/nologin bridge
 
 COPY bridge.py /app/bridge.py
