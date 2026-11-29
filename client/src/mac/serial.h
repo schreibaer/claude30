@@ -10,7 +10,10 @@
 
 enum { kPortModem = 0, kPortPrinter = 1 };
 /* Saved in the preferences: append new speeds, never renumber. */
-enum { kSpeed57600 = 0, kSpeed38400 = 1, kSpeed19200 = 2, kSpeed115200 = 3 };
+enum { kSpeed57600 = 0, kSpeed38400 = 1, kSpeed19200 = 2, kSpeed115200 = 3,
+       /* Only for finding the WiFi232's speed (modemcfg.h): never chosen in
+          Settings and never saved. */
+       kSpeed9600 = 4, kSpeed2400 = 5, kSpeed1200 = 6 };
 
 /* serial_open result when 115,200 can't be set on this Mac. */
 #define kSpeedUnavailableErr (-30000)
@@ -28,6 +31,9 @@ OSErr serial_write(const char *data, long len);
 short serial_errors(void);
 
 const char *serial_speed_name(short speed);
+/* The speed in baud (57600 ...), and the speed constant for a baud rate or -1. */
+long serial_speed_baud(short speed);
+short serial_baud_speed(long baud);
 /* How the open port reached its speed, for the status line: "" for the
    driver's own speeds, " (driver)" or " (chip clock)" at 115,200. */
 const char *serial_route_name(void);

@@ -1,5 +1,6 @@
 #include "modem.h"
 #include "logwin.h"
+#include "modemcfg.h"
 #include "batch.h"
 #include "chatlabel.h"
 #include "files.h"
@@ -53,6 +54,23 @@ static struct {
     unsigned long due;           /* tick at which it dials */
     Boolean dialing;             /* the attempt has started */
 } gRedial;
+
+/* WiFi232 setup: its speed follows Settings, and at launch it joins Wi-Fi.
+   It runs while no call is up, on the same serial port, so every place that
+   treats "idle with the port open" as leftover must check active. */
+static ModemCfg gCfg;
+static struct {
+    Boolean active;              /* gCfg is running; session_pump feeds it, not the core */
+    Boolean dial_waiting;        /* dial when it ends well */
+    Boolean wifi;                /* this run includes ATC1 */
+    Boolean report;              /* put the result in the front tab (a person asked for it) */
+    Boolean check_needed;        /* the speed may be wrong: check before the next dial */
+    Boolean retry_used;          /* this Connect already retried after "does not answer" */
+    Boolean retry_pending;       /* start that retry from session_pump */
+    char step[96];               /* what it is doing, for the status line */
+    char last[128];              /* the last result, kept until the next Connect */
+    long hint;                   /* the speed the modem most likely has now (before a change), or 0 */
+} gSetup;
 
 /* ---- helpers ------------------------------------------------------------- */
 
@@ -187,11 +205,17 @@ static void redial_failed(const char *why, long n)
 }
 
 static Boolean open_port(void);
+static void setup_start(Boolean wifi, Boolean dial);
 
 static void redial_now(void)
 {
     char dial[64];
     gRedial.dialing = true;
+    gSetup.retry_used = false;
+    if (gSetup.check_needed) {      /* the speed was changed while the link was up */
+        setup_start(false, true);
+        return;
+    }
     if (!open_port()) {
         char why[160];
         copy_text(why, sizeof(why), gAlertMsg, (long)strlen(gAlertMsg));
@@ -206,6 +230,158 @@ static void redial_now(void)
 Boolean session_redial_pending(void)
 {
     return gRedial.active;
+}
+
+/* ---- WiFi232 setup --------------------------------------------------------- */
+
+static void port_error_text(OSErr err, char *out, long cap)
+{
+    const char *which = gPrefs.port == kPortPrinter ? "printer" : "modem";
+    if (err == kPortInUseErr)
+        snprintf(out, (size_t)cap, "The %s port is in use by another program.", which);
+    else
+        snprintf(out, (size_t)cap, "The %s port could not be opened (error %d).", which, err);
+}
+
+static void cfg_send(void *ctx, const char *data, long len)
+{
+    (void)ctx;
+    serial_write(data, len);
+}
+
+/* Reopens the port at a speed; the answer goes straight back to the core. */
+static void cfg_port(void *ctx, long baud)
+{
+    short speed = serial_baud_speed(baud);
+    OSErr err;
+    (void)ctx;
+    serial_close();
+    err = speed < 0 ? paramErr : serial_open(gPrefs.port, speed);
+    if (err == noErr)
+        modemcfg_port_result(&gCfg, MC_PORT_OK, 0, TickCount());
+    else if (err == kSpeedUnavailableErr)
+        modemcfg_port_result(&gCfg, MC_PORT_UNAVAILABLE, 0, TickCount());
+    else
+        modemcfg_port_result(&gCfg, MC_PORT_ERROR, err, TickCount());
+}
+
+static void cfg_step(void *ctx, const char *text)
+{
+    long n = (long)strlen(text);
+    (void)ctx;
+    if (n >= 3 && strcmp(text + n - 3, "...") == 0) {
+        copy_text(gSetup.step, sizeof(gSetup.step) - 1, text, n - 3);
+        strcat(gSetup.step, "\xC9");
+    } else {
+        copy_text(gSetup.step, sizeof(gSetup.step), text, n);
+    }
+}
+
+/* The result as a sentence, with the details only the shell knows. */
+static void setup_text(const McResult *r, char *out, long cap)
+{
+    if (r->outcome == MC_FAIL_PORT) {
+        port_error_text((OSErr)r->err, out, cap);
+        return;
+    }
+    modemcfg_text(r, out, cap);
+    if (r->outcome == MC_FAIL_UNAVAILABLE) {
+        long why, machine;
+        size_t k = strlen(out);
+        serial_refusal(&why, &machine);
+        snprintf(out + k, (size_t)cap - k, " Choose another speed in Settings (driver error %ld, machine %ld).",
+                 why, machine);
+    }
+}
+
+static void cfg_done(void *ctx, const McResult *r)
+{
+    char text[200];
+    Boolean dial = gSetup.dial_waiting;
+    (void)ctx;
+    gSetup.active = false;
+    gSetup.dial_waiting = false;
+    gSetup.hint = 0;
+    setup_text(r, text, sizeof(text));
+    if (modemcfg_dialable(r)) {
+        char number[64];
+        gSetup.check_needed = false;
+        copy_text(gSetup.last, sizeof(gSetup.last), text, (long)strlen(text));
+        if ((gSetup.report || r->switched) && tabs_front())
+            note(tabs_front(), text);
+        if (dial) {              /* the port is open at the wanted speed */
+            prefs_dial_cstr(number, sizeof(number));
+            proto_connect(&gProto, number, TickCount());
+        }
+        return;                  /* otherwise session_pump closes the idle port */
+    }
+    /* The speed is unproven unless the modem answered and only Wi-Fi is missing. */
+    gSetup.check_needed = r->outcome != MC_NO_WIFI;
+    serial_close();
+    if (dial && gRedial.active)
+        redial_failed(text, (long)strlen(text));
+    else
+        queue_alert(dial ? kAlertFailed : kAlertNote, text);
+}
+
+static void setup_start(Boolean wifi, Boolean dial)
+{
+    long target = serial_speed_baud(gPrefs.speed);
+    if (gSetup.hint == target)
+        gSetup.hint = 0;
+    gSetup.active = true;
+    gSetup.wifi = wifi;
+    gSetup.dial_waiting = dial;
+    gSetup.report = !dial;
+    gSetup.step[0] = 0;
+    gSetup.last[0] = 0;
+    modemcfg_start(&gCfg, target, wifi, gSetup.hint, TickCount());
+}
+
+static void setup_cancel(void)
+{
+    if (!gSetup.active && !gSetup.retry_pending)
+        return;
+    modemcfg_cancel(&gCfg);
+    gSetup.active = false;
+    gSetup.dial_waiting = false;
+    gSetup.retry_pending = false;
+    gSetup.hint = 0;
+    gSetup.check_needed = true;      /* it stopped somewhere in the middle */
+    if (gProto.state == ST_IDLE)
+        serial_close();
+}
+
+Boolean session_setup_active(void)
+{
+    return gSetup.active;
+}
+
+void session_setup_cancel(void)
+{
+    setup_cancel();
+}
+
+void session_check_modem(void)
+{
+    if (gProto.state == ST_IDLE && !gSetup.active)
+        setup_start(true, false);
+}
+
+void session_line_changed(short old_speed)
+{
+    if (!gSetup.active && !gSetup.hint)
+        gSetup.hint = serial_speed_baud(old_speed);   /* the modem is still at the old speed */
+    if (gSetup.active) {             /* a second change: start over with the new values */
+        setup_start(gSetup.wifi, gSetup.dial_waiting);
+        return;
+    }
+    if (gProto.state != ST_IDLE || gRedial.active) {
+        gSetup.check_needed = true;
+        session_note("The WiFi232 will be set to the new speed when you next connect.");
+        return;
+    }
+    setup_start(false, false);
 }
 
 /* ---- link test events ----------------------------------------------------- */
@@ -263,6 +439,7 @@ static void link_event(EventKind k, const char *t, long n)
     switch (k) {
     case EV_CONNECTED:
         gNoiseSeen = false;
+        gSetup.retry_used = false;
         gRedial.active = false;
         if (tabs_count() == 0)
             gWantPicker = true;
@@ -289,6 +466,13 @@ static void link_event(EventKind k, const char *t, long n)
         gTabsChanged = true;
         break;
     case EV_DIAL_FAILED:
+        if (gProto.fail_kind == FAIL_NO_MODEM && !gSetup.retry_used) {
+            /* The modem may be at another speed (it was power-cycled): check it
+               once and dial again. session_pump starts that, outside this callback. */
+            gSetup.retry_used = true;
+            gSetup.retry_pending = true;
+            break;
+        }
         if (gRedial.active) {
             redial_failed(t, n);
             break;
@@ -572,12 +756,17 @@ static void update_status(void)
     }
     switch (gProto.state) {
     case ST_IDLE:
-        if (gRedial.active) {
+        if (gSetup.active) {
+            const char *what = gSetup.step[0] ? gSetup.step : "Checking the WiFi232\xC9";
+            copy_text(s, sizeof(s), what, (long)strlen(what));
+        } else if (gRedial.active) {
             long left = ((long)(gRedial.due - TickCount()) + TICKS_PER_SEC - 1) / TICKS_PER_SEC;
             if (left < 0)
                 left = 0;
             snprintf(s, sizeof(s), "Link lost. Redialing in %ld:%02ld (try %d of %d). Cmd-D cancels.",
                      left / 60, left % 60, gRedial.attempt + 1, REDIAL_TRIES);
+        } else if (gSetup.last[0]) {
+            copy_text(s, sizeof(s), gSetup.last, (long)strlen(gSetup.last));
         } else {
             strcpy(s, "Not connected");
         }
@@ -746,6 +935,7 @@ void session_init(void)
     char name[64];
     Tab *t;
     proto_init(&gProto, on_event, on_send, NULL);
+    modemcfg_init(&gCfg, cfg_send, cfg_port, cfg_done, cfg_step, NULL);
     /* The remembered tabs come back with empty transcripts; Connect opens
        them. */
     for (i = 0; i < gPrefs.ntabs; i++) {
@@ -818,12 +1008,8 @@ static Boolean open_port(void)
                      "This Mac can't set %s baud (driver error %ld, machine %ld). Choose another speed in Settings.",
                      serial_speed_name(gPrefs.speed), why, machine);
         }
-        else if (err == kPortInUseErr)
-            snprintf(gAlertMsg, sizeof(gAlertMsg), "The %s port is in use by another program.",
-                     gPrefs.port == kPortPrinter ? "printer" : "modem");
         else
-            snprintf(gAlertMsg, sizeof(gAlertMsg), "The %s port could not be opened (error %d).",
-                     gPrefs.port == kPortPrinter ? "printer" : "modem", err);
+            port_error_text(err, gAlertMsg, sizeof(gAlertMsg));
         return false;
     }
     return true;
@@ -832,9 +1018,19 @@ static Boolean open_port(void)
 void session_connect(void)
 {
     char dial[64];
+    if (gSetup.active) {         /* the WiFi232 is being set up: dial when it is done */
+        gSetup.dial_waiting = true;
+        return;
+    }
     if (gProto.state != ST_IDLE)
         return;
     gRedial.active = false;      /* a manual Connect takes over from the countdown */
+    gSetup.retry_used = false;
+    gSetup.last[0] = 0;
+    if (gSetup.check_needed) {   /* the speed was changed, or a check failed: set it first */
+        setup_start(false, true);
+        return;
+    }
     if (!open_port())
         return;
     prefs_dial_cstr(dial, sizeof(dial));
@@ -845,6 +1041,7 @@ void session_connect(void)
 void session_disconnect(void)
 {
     gRedial.active = false;      /* also cancels a countdown or an attempt */
+    setup_cancel();              /* ... and a WiFi232 check */
     proto_disconnect(&gProto, TickCount());
     update_status();
 }
@@ -908,11 +1105,15 @@ void session_pump(void)
     if (serial_is_open()) {
         while (total < DRAIN_LIMIT && (n = serial_read(buf, sizeof(buf))) > 0) {
             total += n;
+            if (gSetup.active) {
+                modemcfg_feed(&gCfg, buf, n, TickCount());
+                continue;        /* the modem may be at another speed: noise is expected */
+            }
             gLink.bytes += n;
             proto_feed(&gProto, buf, n, TickCount());
         }
         errs = serial_errors();
-        if (errs) {
+        if (errs && !gSetup.active) {
             gLink.errors++;
             proto_line_noise(&gProto);
             if (!gLink.active) {
@@ -925,10 +1126,17 @@ void session_pump(void)
             }
         }
     }
+    if (gSetup.active)
+        modemcfg_tick(&gCfg, TickCount());
     proto_tick(&gProto, TickCount());
     proto_files_step(&gProto);
+    if (gSetup.retry_pending) {
+        gSetup.retry_pending = false;
+        if (gProto.state == ST_IDLE && !gSetup.active)
+            setup_start(false, true);
+    }
     if (gRedial.active && !gRedial.dialing && gProto.state == ST_IDLE && !gLink.active
-            && TickCount() >= gRedial.due)
+            && !gSetup.active && TickCount() >= gRedial.due)
         redial_now();
 
     if (gLink.active) {
@@ -952,7 +1160,7 @@ void session_pump(void)
     if (gTokensChanged)
         remember_tabs();               /* outside the core's callback: it writes the prefs */
 
-    if (gProto.state == ST_IDLE && serial_is_open()) {
+    if (gProto.state == ST_IDLE && serial_is_open() && !gSetup.active) {
         serial_close();
         for (i = 0; i < tabs_count(); i++)
             log_close(&tabs_at(i)->log);
@@ -1031,7 +1239,7 @@ void session_deferred(void)
         if (kind == kAlertNote) {
             Alert(kNoteAlert, NULL);
         } else {
-            if (gProto.state == ST_IDLE && serial_is_open())
+            if (gProto.state == ST_IDLE && serial_is_open() && !gSetup.active)
                 serial_close();
             r = Alert(kRedialAlert, NULL);
             if (r == kRedialButton)
@@ -1256,7 +1464,7 @@ const char *session_waiting_project(void)
 void session_linktest_start(long minutes)
 {
     memset(&gLink, 0, sizeof(gLink));
-    if (gProto.state != ST_IDLE || !open_port())
+    if (gProto.state != ST_IDLE || gSetup.active || !open_port())
         return;
     gLink.active = true;
     gLinkSession = true;

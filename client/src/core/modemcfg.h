@@ -105,8 +105,10 @@ void modemcfg_init(ModemCfg *c, McSendFn send, McPortFn port, McDoneFn done, McS
 void modemcfg_free(ModemCfg *c);
 
 /* Starts a check: the modem is brought to `target` baud. With want_wifi it
-   then joins Wi-Fi and reports whether it is on. Cancels one in progress. */
-void modemcfg_start(ModemCfg *c, long target, int want_wifi, unsigned long now);
+   then joins Wi-Fi and reports whether it is on. Cancels one in progress.
+   hint, when not 0, is the speed the modem most likely answers at now (the
+   speed before a change in Settings); it is tried first, then the target. */
+void modemcfg_start(ModemCfg *c, long target, int want_wifi, long hint, unsigned long now);
 /* The shell's answer to a port request: MC_PORT_OK, MC_PORT_UNAVAILABLE or
    MC_PORT_ERROR with the shell's error code. */
 void modemcfg_port_result(ModemCfg *c, int result, long err, unsigned long now);

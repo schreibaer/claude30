@@ -201,7 +201,7 @@ static int sent_has(const char *s)
 static void test_already_at_target(void)
 {
     reset(57600);
-    modemcfg_start(&cfg, 57600, 0, now);
+    modemcfg_start(&cfg, 57600, 0, 0, now);
     run_until_done(600);
     CHECK_EQ_LONG(h.done, 1);
     CHECK_EQ_LONG(h.res.outcome, MC_OK_SPEED);
@@ -217,7 +217,7 @@ static void test_switch_from_1200(void)
 {
     char text[200];
     reset(1200);
-    modemcfg_start(&cfg, 57600, 0, now);
+    modemcfg_start(&cfg, 57600, 0, 0, now);
     run_until_done(5000);
     CHECK_EQ_LONG(h.done, 1);
     CHECK_EQ_LONG(h.res.outcome, MC_OK_SPEED);
@@ -241,13 +241,46 @@ static void test_switch_from_1200(void)
     CHECK(strstr(text, "run.sh --baud") != NULL);
 }
 
+static void test_hint_is_tried_first(void)
+{
+    /* After a change in Settings the modem is still at the old speed: look there first. */
+    reset(57600);
+    modemcfg_start(&cfg, 38400, 0, 57600, now);
+    CHECK_EQ_LONG(h.opens[0], 57600);
+    run_until_done(2000);
+    CHECK_EQ_LONG(h.res.outcome, MC_OK_SPEED);
+    CHECK_EQ_LONG(h.res.baud, 38400);
+    CHECK_EQ_LONG(h.res.switched, 1);
+    CHECK_EQ_LONG(h.opens[1], 38400);                /* the reopen after AT$SB */
+    CHECK_EQ_LONG(h.nopens, 2);
+    CHECK(strstr(h.sent, "+++") == NULL);            /* no wasted hangup at the wrong speed */
+
+    /* A wrong hint costs one probe; the target and the rest follow. */
+    reset(38400);
+    modemcfg_start(&cfg, 38400, 0, 57600, now);
+    run_until_done(2000);
+    CHECK_EQ_LONG(h.res.outcome, MC_OK_SPEED);
+    CHECK_EQ_LONG(h.res.switched, 0);
+    CHECK_EQ_LONG(h.opens[0], 57600);
+    CHECK_EQ_LONG(h.opens[1], 38400);
+
+    /* No speed is probed twice. */
+    reset(0);
+    modemcfg_start(&cfg, 57600, 0, 19200, now);
+    run_until_done(9000);
+    CHECK_EQ_LONG(h.res.outcome, MC_FAIL_NO_MODEM);
+    CHECK_EQ_LONG(h.nopens, 7);
+    CHECK_EQ_LONG(opened(19200), 1);
+    CHECK_EQ_LONG(opened(57600), 1);
+}
+
 static void test_first_speed_hangup(void)
 {
     /* The modem is in a call at the wanted speed: AT is not heard until +++. */
     long n;
     reset(57600);
     h.in_call = 1;
-    modemcfg_start(&cfg, 57600, 0, now);
+    modemcfg_start(&cfg, 57600, 0, 0, now);
     CHECK_MEM(h.sent, h.nsent, "\rAT\r");
     run(MC_T_PROBE);
     n = h.nsent;
@@ -267,7 +300,7 @@ static void test_first_speed_hangup(void)
 static void test_no_modem(void)
 {
     reset(0);
-    modemcfg_start(&cfg, 38400, 0, now);
+    modemcfg_start(&cfg, 38400, 0, 0, now);
     run_until_done(9000);
     CHECK_EQ_LONG(h.done, 1);
     CHECK_EQ_LONG(h.res.outcome, MC_FAIL_NO_MODEM);
@@ -284,7 +317,7 @@ static void test_refused(void)
 {
     reset(19200);
     h.refuse_sb = 1;
-    modemcfg_start(&cfg, 115200, 0, now);
+    modemcfg_start(&cfg, 115200, 0, 0, now);
     run_until_done(3000);
     CHECK_EQ_LONG(h.res.outcome, MC_FAIL_REFUSED);
     CHECK_EQ_LONG(h.res.baud, 19200);
@@ -297,7 +330,7 @@ static void test_stuck(void)
     char text[200];
     reset(19200);
     h.ignore_sb = 1;
-    modemcfg_start(&cfg, 38400, 0, now);
+    modemcfg_start(&cfg, 38400, 0, 0, now);
     run_until_done(6000);
     CHECK_EQ_LONG(h.done, 1);
     CHECK_EQ_LONG(h.res.outcome, MC_FAIL_STUCK);
@@ -311,7 +344,7 @@ static void test_unavailable_speed(void)
 {
     reset(1200);
     h.unavailable = 115200;
-    modemcfg_start(&cfg, 57600, 0, now);
+    modemcfg_start(&cfg, 57600, 0, 0, now);
     run_until_done(5000);
     CHECK_EQ_LONG(h.res.outcome, MC_OK_SPEED);       /* 115,200 is skipped on the way */
     CHECK_EQ_LONG(opened(115200), 1);
@@ -319,7 +352,7 @@ static void test_unavailable_speed(void)
     /* The wanted speed itself can't be opened: say so, and leave the modem alone. */
     reset(57600);
     h.unavailable = 115200;
-    modemcfg_start(&cfg, 115200, 0, now);
+    modemcfg_start(&cfg, 115200, 0, 0, now);
     run_until_done(3000);
     CHECK_EQ_LONG(h.res.outcome, MC_FAIL_UNAVAILABLE);
     CHECK_EQ_LONG(h.res.baud, 57600);
@@ -330,7 +363,7 @@ static void test_port_error(void)
 {
     reset(57600);
     h.fail_open = 57600;
-    modemcfg_start(&cfg, 57600, 0, now);
+    modemcfg_start(&cfg, 57600, 0, 0, now);
     CHECK_EQ_LONG(h.done, 1);
     CHECK_EQ_LONG(h.res.outcome, MC_FAIL_PORT);
     CHECK_EQ_LONG(h.res.err, -97);
@@ -341,7 +374,7 @@ static void test_deferred_port_answer(void)
 {
     reset(57600);
     h.defer_port = 1;
-    modemcfg_start(&cfg, 57600, 0, now);
+    modemcfg_start(&cfg, 57600, 0, 0, now);
     CHECK(modemcfg_active(&cfg));
     CHECK_EQ_LONG(h.nsent, 0);                       /* nothing is sent before the port is open */
     run(500);                                        /* no timer runs while it waits */
@@ -356,7 +389,7 @@ static void test_wifi_joined(void)
     char text[200];
     reset(57600);
     h.wifi = 1;
-    modemcfg_start(&cfg, 57600, 1, now);
+    modemcfg_start(&cfg, 57600, 1, 0, now);
     run_until_done(2000);
     CHECK_EQ_LONG(h.res.outcome, MC_OK_WIFI);
     CHECK(strcmp(h.res.ssid, "Home") == 0);
@@ -374,7 +407,7 @@ static void test_wifi_failed(void)
     char text[200];
     reset(57600);
     h.wifi = 0;
-    modemcfg_start(&cfg, 57600, 1, now);
+    modemcfg_start(&cfg, 57600, 1, 0, now);
     run_until_done(2000);
     CHECK_EQ_LONG(h.res.outcome, MC_NO_WIFI);
     CHECK(strcmp(h.res.ssid, "Home") == 0);
@@ -389,7 +422,7 @@ static void test_wifi_long_ssid_and_both_steps(void)
     reset(1200);
     h.wifi = 1;
     h.ssid = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789XYZ";   /* 39 characters */
-    modemcfg_start(&cfg, 57600, 1, now);
+    modemcfg_start(&cfg, 57600, 1, 0, now);
     run_until_done(6000);
     CHECK_EQ_LONG(h.res.outcome, MC_OK_WIFI);
     CHECK_EQ_LONG(h.res.switched, 1);
@@ -404,7 +437,7 @@ static void test_wifi_dots_keep_it_alive(void)
     int i;
     reset(57600);
     h.silent_join = 1;
-    modemcfg_start(&cfg, 57600, 1, now);
+    modemcfg_start(&cfg, 57600, 1, 0, now);
     run(10);
     CHECK(strstr(h.sent, "ATC1\r") != NULL);
     for (i = 0; i < 15; i++) {
@@ -425,7 +458,7 @@ static void test_wifi_silent_join_times_out(void)
     reset(57600);
     h.silent_join = 1;
     h.wifi = 1;
-    modemcfg_start(&cfg, 57600, 1, now);
+    modemcfg_start(&cfg, 57600, 1, 0, now);
     run(MC_T_WIFI - 5);
     CHECK(strstr(h.sent, "ATC?") == NULL);
     run(20);
@@ -441,7 +474,7 @@ static void test_wifi_dots_have_a_limit(void)
     int i;
     reset(57600);
     h.silent_join = 1;
-    modemcfg_start(&cfg, 57600, 1, now);
+    modemcfg_start(&cfg, 57600, 1, 0, now);
     for (i = 0; i < 80 && !strstr(h.sent, "ATC?"); i++) {
         run(60);
         reply(".");
@@ -456,7 +489,7 @@ static void test_wifi_status_unknown(void)
     reset(57600);
     h.wifi = 1;
     h.query_error = 1;
-    modemcfg_start(&cfg, 57600, 1, now);
+    modemcfg_start(&cfg, 57600, 1, 0, now);
     run_until_done(2000);
     CHECK_EQ_LONG(h.res.outcome, MC_WIFI_UNKNOWN);
     CHECK(modemcfg_dialable(&h.res));
@@ -466,7 +499,7 @@ static void test_wifi_status_unknown(void)
     reset(57600);
     h.wifi = 1;
     h.silent_query = 1;
-    modemcfg_start(&cfg, 57600, 1, now);
+    modemcfg_start(&cfg, 57600, 1, 0, now);
     run_until_done(2000);
     CHECK_EQ_LONG(h.res.outcome, MC_WIFI_UNKNOWN);
 }
@@ -476,7 +509,7 @@ static void test_echo_is_not_an_answer(void)
     /* The echoed command lines "ATC1" and "ATC?" are not 1 or 0. */
     reset(57600);
     h.wifi = 0;
-    modemcfg_start(&cfg, 57600, 1, now);
+    modemcfg_start(&cfg, 57600, 1, 0, now);
     run_until_done(2000);
     CHECK_EQ_LONG(h.res.outcome, MC_NO_WIFI);
 }
@@ -485,7 +518,7 @@ static void test_cancel(void)
 {
     long n;
     reset(0);
-    modemcfg_start(&cfg, 57600, 0, now);
+    modemcfg_start(&cfg, 57600, 0, 0, now);
     run(100);
     modemcfg_cancel(&cfg);
     CHECK(!modemcfg_active(&cfg));
@@ -499,9 +532,9 @@ static void test_cancel(void)
 static void test_restart_while_running(void)
 {
     reset(38400);
-    modemcfg_start(&cfg, 57600, 0, now);
+    modemcfg_start(&cfg, 57600, 0, 0, now);
     run(200);
-    modemcfg_start(&cfg, 38400, 0, now);             /* a second Settings change */
+    modemcfg_start(&cfg, 38400, 0, 0, now);             /* a second Settings change */
     run_until_done(5000);
     CHECK_EQ_LONG(h.done, 1);
     CHECK_EQ_LONG(h.res.outcome, MC_OK_SPEED);
@@ -549,6 +582,7 @@ int main(void)
 {
     test_already_at_target();
     test_switch_from_1200();
+    test_hint_is_tried_first();
     test_first_speed_hangup();
     test_no_modem();
     test_refused();

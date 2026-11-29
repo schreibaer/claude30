@@ -175,7 +175,7 @@ static void found_at(ModemCfg *c, long baud, unsigned long now)
         send_sb(c, now);
 }
 
-void modemcfg_start(ModemCfg *c, long target, int want_wifi, unsigned long now)
+void modemcfg_start(ModemCfg *c, long target, int want_wifi, long hint, unsigned long now)
 {
     size_t i;
     (void)now;
@@ -184,9 +184,11 @@ void modemcfg_start(ModemCfg *c, long target, int want_wifi, unsigned long now)
     c->target = target;
     c->want_wifi = want_wifi;
     c->norder = 0;
+    if (hint > 0 && hint != target)
+        c->order[c->norder++] = hint;
     c->order[c->norder++] = target;
     for (i = 0; i < sizeof(kOrder) / sizeof(kOrder[0]); i++)
-        if (kOrder[i] != target && c->norder < MC_MAX_SPEEDS)
+        if (kOrder[i] != target && kOrder[i] != hint && c->norder < MC_MAX_SPEEDS)
             c->order[c->norder++] = kOrder[i];
     c->idx = 0;
     c->hang_idx = -1;
