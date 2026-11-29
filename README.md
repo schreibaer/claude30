@@ -86,7 +86,7 @@ You need a Pi with a **64-bit OS** (Raspberry Pi OS 64-bit or Ubuntu arm64; Clau
 1. Copy `compose.yaml` and `bridge.env.example` to a folder on the Pi. Rename the example to `.env` and fill it in. `.env` holds your token, so never commit it.
 2. Make a token: run `claude setup-token` on any machine where you are signed in, or on the Pi with `docker compose run --rm --entrypoint claude bridge setup-token`. Put it in `.env` as `CLAUDE_CODE_OAUTH_TOKEN`. It works with a Claude subscription.
 3. Set `WIFI232_IP`, `PROJECTS_DIR` (the folder with your projects) and `PUID`/`PGID` (the owner of the projects folder; run `id`). Create the data folder yourself, as that user: `mkdir -p data`. Docker would otherwise create it as root and the bridge could not write its state.
-4. Try it first without Claude: add `--demo` at the end of `command:` in `compose.yaml`, run `docker compose up -d`, and dial the Pi from the SE/30 (`ATDT<pi-ip>:2324`). Then remove `--demo` and run `docker compose up -d` again.
+4. Try it first without Claude: add a line `- --demo` at the end of `command:` in `compose.yaml`, run `docker compose up -d`, and dial the Pi from the SE/30 (`ATDT<pi-ip>:2324`). Then remove that line and run `docker compose up -d` again.
 
 The container uses the Pi's own network, so the bridge sees the WiFi232's real address and `--allow` works as on the Mac. Conversations started on the Mac do not move to the Pi.
 

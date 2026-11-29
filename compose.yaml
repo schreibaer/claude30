@@ -12,7 +12,8 @@ services:
     stop_grace_period: 20s     # longer than the bridge's own 12 s wait for a call to end
     user: "${PUID:-1000}:${PGID:-1000}"
     environment:
-      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:?run claude setup-token and put the token in .env}
+      # Empty is allowed so `docker compose run ... claude setup-token` works before you have a token.
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
     volumes:
       # Missing folders fail loudly instead of being created as root.
       - type: bind

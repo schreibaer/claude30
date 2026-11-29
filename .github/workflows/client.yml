@@ -23,6 +23,11 @@ jobs:
   toolchain:
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    # A push and its pull request start together; the second waits and then
+    # finds the image instead of building Retro68 a second time.
+    concurrency:
+      group: retro68-toolchain
+      cancel-in-progress: false
     permissions:
       contents: read
       packages: write

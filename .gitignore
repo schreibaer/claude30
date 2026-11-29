@@ -5,4 +5,4 @@ build-host/
 build-68k/
 .env
 bridge.env
-data/
+/data/
