@@ -1,6 +1,6 @@
 # se30bridge protocol, version 1
 
-The bridge runs on the modern host. Its stdin/stdout is the serial link: SE/30 → WiFi232 → TCP → socat → bridge. There are two modes.
+The bridge runs on the modern host. Its stdin/stdout is the serial link: SE/30 → WiFi232 → TCP → the bridge's own listener (`--listen`) → bridge. There are two modes.
 
 ## tty mode (default)
 
