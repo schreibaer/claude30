@@ -27,7 +27,7 @@ The bridge uses the same login as your `claude` command. Run `claude` once in a 
 
 `run.sh` listens on port 2324 and only accepts connections from the WiFi232 (192.168.0.9). Every call starts its own bridge. Log messages appear in the Terminal window where you started it. macOS may ask once whether Python may accept incoming connections: allow it.
 
-`run.sh` is one line. You can run the same thing yourself: `.venv/bin/python bridge.py --listen 2324 --allow 192.168.0.9 --projects ~/code`. `--listen [HOST:]PORT` makes the bridge accept calls itself; `--allow IP` (an address or a CIDR range, repeatable) says who may call, and replaces the default 192.168.0.9. The folder may have spaces in its path.
+`run.sh` only starts the bridge, so you can run the same thing yourself: `.venv/bin/python bridge.py --listen 2324 --allow 192.168.0.9 --projects ~/code`. `--listen [HOST:]PORT` makes the bridge accept calls itself; `--allow IP` (an address or a CIDR range, repeatable) says who may call, and replaces the default 192.168.0.9 (with `run.sh` too, or set `WIFI232_IP`). The folder may have spaces in its path.
 
 ### When Wi-Fi drops
 
