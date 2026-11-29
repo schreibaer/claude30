@@ -23,6 +23,8 @@ cmake --build build-68k
 cmake -S client/tests -B build-host && cmake --build build-host && ctest --test-dir build-host
 ```
 
+CI (`.github/workflows/client.yml`) builds the client inside the toolchain image `ghcr.io/schreibaer/claude30-retro68:<commit>`, made from `tools/retro68/Dockerfile` by the same script. Retro68 is compiled only when no image exists for the pin, so after changing `RETRO68_COMMIT` the next run builds it once (about an hour). The bridge image is built by `.github/workflows/bridge-image.yml`; see the Raspberry Pi section of `README.md`.
+
 ## Rules
 
 - Keep bridge changes compatible with `PROTOCOL.md`, or bump the protocol version and update the spec.

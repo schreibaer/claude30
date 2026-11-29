@@ -77,6 +77,25 @@ When the project is a git repository, the SE/30 can also open a read-only list o
 
 The link is unencrypted, and `--files` applies to anyone who can dial in. Use `ro` or `off` if that matters on your network.
 
+## Run it on a Raspberry Pi (Docker)
+
+The bridge also runs as a Docker image, so a Raspberry Pi can be the always-on host and your Mac can sleep. GitHub builds `ghcr.io/schreibaer/claude30-bridge` for 64-bit ARM and amd64 on every change to the bridge, and weekly so it carries a current Claude Code.
+
+You need a Pi with a **64-bit OS** (Raspberry Pi OS 64-bit or Ubuntu arm64; Claude Code has no 32-bit build) and Docker with the compose plugin. Plan for **4 GB of RAM or more**: each open tab runs its own Claude Code process. On a smaller Pi add `--max-sessions 2` to the `command:` in `compose.yaml`.
+
+1. Copy `compose.yaml` and `bridge.env.example` to a folder on the Pi. Rename the example to `.env` and fill it in. `.env` holds your token, so never commit it.
+2. Make a token: run `claude setup-token` on any machine where you are signed in, or on the Pi with `docker compose run --rm --entrypoint claude bridge setup-token`. Put it in `.env` as `CLAUDE_CODE_OAUTH_TOKEN`. It works with a Claude subscription.
+3. Set `WIFI232_IP`, `PROJECTS_DIR` (the folder with your projects) and `PUID`/`PGID` (the owner of the projects folder; run `id`). Create the data folder yourself, as that user: `mkdir -p data`. Docker would otherwise create it as root and the bridge could not write its state.
+4. Try it first without Claude: add `--demo` at the end of `command:` in `compose.yaml`, run `docker compose up -d`, and dial the Pi from the SE/30 (`ATDT<pi-ip>:2324`). Then remove `--demo` and run `docker compose up -d` again.
+
+The container uses the Pi's own network, so the bridge sees the WiFi232's real address and `--allow` works as on the Mac. Conversations started on the Mac do not move to the Pi.
+
+Update with `docker compose pull && docker compose up -d`. If a new image misbehaves, set `image:` to an earlier `sha-<commit>` tag (listed on the package page) and run `docker compose up -d`. The first time, the package may be private: make it public in its settings on GitHub, or run `docker login ghcr.io` on the Pi with a token that can read packages.
+
+### Download a CI build of Claude30
+
+GitHub also builds the app. Open the latest run of the **Client** workflow in the Actions tab and download `Claude30.bin` and `Claude30.dsk` from its artifacts; a version tag (`v1.2`) attaches both to a release. Install them as described in `client/README.md`.
+
 ## On the SE/30 (ZTerm, 57600 8N1)
 
 ```
