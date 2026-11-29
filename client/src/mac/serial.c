@@ -64,6 +64,9 @@ static short speed_bits(short speed)
     switch (speed) {
     case kSpeed38400: return baud38400;
     case kSpeed19200: return baud19200;
+    case kSpeed9600:  return baud9600;
+    case kSpeed2400:  return baud2400;
+    case kSpeed1200:  return baud1200;
     default:          return baud57600;   /* 115,200 starts here, then switches */
     }
 }
@@ -74,8 +77,34 @@ const char *serial_speed_name(short speed)
     case kSpeed38400: return "38,400";
     case kSpeed19200: return "19,200";
     case kSpeed115200: return "115,200";
+    case kSpeed9600:  return "9,600";
+    case kSpeed2400:  return "2,400";
+    case kSpeed1200:  return "1,200";
     default:          return "57,600";
     }
+}
+
+static const struct { short speed; long baud; } kSpeedBauds[] = {
+    { kSpeed57600, 57600 }, { kSpeed38400, 38400 }, { kSpeed19200, 19200 },
+    { kSpeed115200, 115200 }, { kSpeed9600, 9600 }, { kSpeed2400, 2400 }, { kSpeed1200, 1200 }
+};
+
+long serial_speed_baud(short speed)
+{
+    short i;
+    for (i = 0; i < (short)(sizeof(kSpeedBauds) / sizeof(kSpeedBauds[0])); i++)
+        if (kSpeedBauds[i].speed == speed)
+            return kSpeedBauds[i].baud;
+    return 57600;
+}
+
+short serial_baud_speed(long baud)
+{
+    short i;
+    for (i = 0; i < (short)(sizeof(kSpeedBauds) / sizeof(kSpeedBauds[0])); i++)
+        if (kSpeedBauds[i].baud == baud)
+            return kSpeedBauds[i].speed;
+    return -1;
 }
 
 short serial_open_speed(short chosen)

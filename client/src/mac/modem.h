@@ -21,6 +21,15 @@ typedef struct {
 } LinkStats;
 
 void session_init(void);
+/* Launch: checks that the WiFi232 answers at the chosen speed (setting it if
+   not), joins Wi-Fi with ATC1 and says whether it is on. Runs in the background. */
+void session_check_modem(void);
+/* Settings changed the port or the speed: set the WiFi232 to match now, or
+   at the next Connect while a call is up. Not saved on the WiFi232. */
+void session_line_changed(short old_speed);
+/* A WiFi232 check is running; Disconnect and Quit cancel it. */
+Boolean session_setup_active(void);
+void session_setup_cancel(void);
 void session_connect(void);
 /* Disconnect: dirty file windows are settled first (the caller asks). */
 void session_disconnect(void);

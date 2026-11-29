@@ -209,7 +209,12 @@ struct Proto {
     int hangup_step;             /* 0 guard, 1 after +++, 2 after ATH */
     int after_hangup;            /* what to do when the hangup finishes */
     char fail_msg[96];           /* alert text for a failed call */
+    int fail_kind;               /* FAIL_NO_MODEM or FAIL_OTHER, set before EV_DIAL_FAILED */
 };
+
+/* Why a call failed (Proto.fail_kind): the modem never answered AT, even after
+   the hangup retry, or anything else. The shell checks the modem then. */
+enum { FAIL_OTHER, FAIL_NO_MODEM };
 
 /* Times, in ticks. */
 #define T_AT          (3 * TICKS_PER_SEC)

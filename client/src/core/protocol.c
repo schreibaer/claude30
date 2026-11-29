@@ -229,11 +229,17 @@ static void start_dial(Proto *p)
     set_timer(p, T_AT);
 }
 
-static void fail_to_idle(Proto *p, const char *msg)
+static void fail_to_idle_kind(Proto *p, const char *msg, int kind)
 {
     reset_link(p);
     set_state(p, ST_IDLE);
+    p->fail_kind = kind;
     emits(p, 0, EV_DIAL_FAILED, msg);
+}
+
+static void fail_to_idle(Proto *p, const char *msg)
+{
+    fail_to_idle_kind(p, msg, FAIL_OTHER);
 }
 
 /* Puts the modem on hook: guard, +++, guard, ATH. Nothing else is sent
@@ -258,8 +264,10 @@ static void finish_hangup(Proto *p)
         return;
     }
     set_state(p, ST_IDLE);
-    if (after == AH_FAILED)
+    if (after == AH_FAILED) {
+        p->fail_kind = FAIL_OTHER;
         emits(p, 0, EV_DIAL_FAILED, p->fail_msg);
+    }
     else if (after == AH_LOST)
         emit(p, 0, EV_LOST, "", 0);
     else
@@ -906,7 +914,7 @@ void proto_tick(Proto *p, unsigned long now)
             p->at_retry = 1;
             start_hangup(p, AH_DIAL, NULL);
         } else if (p->dial_phase == 0) {
-            fail_to_idle(p, "The modem does not answer. Check the port and cable.");
+            fail_to_idle_kind(p, "The modem does not answer. Check the port and cable.", FAIL_NO_MODEM);
         } else {
             start_hangup(p, AH_FAILED, "The call was not answered in time.");
         }

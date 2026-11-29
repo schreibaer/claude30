@@ -169,7 +169,8 @@ static void adjust_menus(void)
     enable(gFile, file_item(kQuitItem), true);
 
     enable(gSession, kConnectItem, s == ST_IDLE);
-    enable(gSession, kDisconnectItem, (s != ST_IDLE && s != ST_HANGUP) || session_redial_pending());
+    enable(gSession, kDisconnectItem, (s != ST_IDLE && s != ST_HANGUP) || session_redial_pending()
+           || session_setup_active());
     enable(gSession, kStopItem, t && session_tab_busy(t));
     enable(gSession, kPrevPromptItem, t != NULL && front == window_ptr());
     enable(gSession, kNextPromptItem, t != NULL && front == window_ptr());
@@ -216,6 +217,7 @@ static void quit_app(void)
     if (!filewin_settle(0, true))
         return;                      /* Cancel keeps the app running */
     window_set_full_screen(false);   /* the Finder needs its menu bar back */
+    session_setup_cancel();
     if (session_online()) {
         /* A chat is deleted by the bridge when it ends: say so before hanging up. */
         session_close_chats();
@@ -244,7 +246,7 @@ static void quit_app(void)
 
 static void disconnect(void)
 {
-    if (session_redial_pending()) {  /* nothing to save over a link that is down */
+    if (session_redial_pending() || session_setup_active()) {  /* nothing to save over a link that is down */
         session_disconnect();
         return;
     }
@@ -436,8 +438,12 @@ static void do_menu(long choice)
     case kEditMenu:
         if (!SystemEdit(item - 1)) {
             if (item == kSettingsItem) {
-                if (prefs_dialog())
+                short oldSpeed = gPrefs.speed, oldPort = gPrefs.port;
+                if (prefs_dialog()) {
                     window_prefs_changed();
+                    if (gPrefs.speed != oldSpeed || gPrefs.port != oldPort)
+                        session_line_changed(oldSpeed);
+                }
             } else if (item == kFindItem) {
                 find_dialog();
             } else if (item == kFindAgainItem) {
@@ -606,13 +612,14 @@ int main(void)
     prefs_load();
     window_create();
     session_init();
+    session_check_modem();
 
     while (!gQuit) {
         session_pump();
         session_deferred();
         window_idle();
         filewin_idle();
-        if (!WaitNextEvent(everyEvent, &ev, session_online() ? 1 : 15, NULL))
+        if (!WaitNextEvent(everyEvent, &ev, session_online() || session_setup_active() ? 1 : 15, NULL))
             continue;
         switch (ev.what) {
         case mouseDown:

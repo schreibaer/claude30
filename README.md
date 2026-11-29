@@ -109,7 +109,7 @@ Press ctrl-C to stop Claude, use `/help` for commands, and type `+++`, wait a se
 
 ### Faster: 115,200 baud
 
-ZTerm can run at 115200 8N1 too. Set all three places to the same speed: `AT$SB=115200` and `AT&W` on the WiFi232, `./run.sh --baud 115200` on the host, and the speed in ZTerm or in Claude30's Settings. Turn AppleTalk and virtual memory off first: the SE/30's serial chip can lose bytes at high speeds when something holds interrupts off. Claude30's link test (`client/README.md`) tells you whether the link keeps up.
+ZTerm can run at 115200 8N1 too. Set all three places to the same speed: `AT$SB=115200` and `AT&W` on the WiFi232, `./run.sh --baud 115200` on the host, and the speed in ZTerm. Claude30 sets the WiFi232's speed itself when you choose it in Settings (without `AT&W`, so the modem returns to its stored speed after a power cut and Claude30 finds it again), so only `run.sh --baud` is left to set by hand. Turn AppleTalk and virtual memory off first: the SE/30's serial chip can lose bytes at high speeds when something holds interrupts off. Claude30's link test (`client/README.md`) tells you whether the link keeps up.
 
 ## Options
 
