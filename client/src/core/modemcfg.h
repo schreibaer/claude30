@@ -96,7 +96,6 @@ typedef struct {
     int opening_target;          /* the open in progress is the target speed after AT$SB */
     unsigned long timer;         /* deadline, 0 = none */
     unsigned long join_start;
-    long open_baud;              /* the speed the pending open is for */
     McResult res;
     int saw_failed;              /* COULD NOT CONNECT */
 } ModemCfg;

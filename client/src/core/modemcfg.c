@@ -92,7 +92,6 @@ static void begin_open(ModemCfg *c, long baud)
 {
     c->state = MS_OPEN;
     c->timer = 0;
-    c->open_baud = baud;
     linebuf_reset(&c->lb);
     c->port(c->ctx, baud);
 }
