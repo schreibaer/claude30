@@ -927,9 +927,19 @@ void window_term_draw(Tab *t, Boolean all)
     GrafPtr save;
     if (!gWin || t != gTab || !t->term || !t->grid)
         return;
+    RgnHandle clip;
     GetPort(&save);
     SetPort(gWin);
+    clip = NewRgn();
+    if (clip) {
+        GetClip(clip);
+        ClipRect(&gTermRect);    /* a grid from before a shrink stays inside its area */
+    }
     termview_draw(t->grid, &gTermRect, all);
+    if (clip) {
+        SetClip(clip);
+        DisposeRgn(clip);
+    }
     SetPort(save);
 }
 

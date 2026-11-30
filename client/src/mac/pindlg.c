@@ -22,8 +22,22 @@ static pascal Boolean filter(DialogPtr d, EventRecord *ev, short *item)
     session_pump();
     SetPort(d);
     switch (ev->what) {
+    case mouseDown: {
+        /* No caret moves or selections in the field: it only grows or
+           shrinks at its end, in step with the typed characters. */
+        short type;
+        Handle h;
+        Rect r;
+        Point p = ev->where;
+        GlobalToLocal(&p);
+        GetDialogItem(d, kPinField, &type, &h, &r);
+        if (PtInRect(p, &r))
+            ev->what = nullEvent;
+        return false;
+    }
     case keyDown:
     case autoKey:
+        SelectDialogItemText(d, kPinField, 32767, 32767);
         ch = (char)(ev->message & charCodeMask);
         if (ev->modifiers & cmdKey) {
             if (ch == '.') {

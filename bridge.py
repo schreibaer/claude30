@@ -4157,6 +4157,17 @@ def load_terminal_config(state_dir):
     return cfg, None
 
 
+# Folder names a terminal command may carry. {project} is spliced into shell
+# text, and an owner may well write it inside double quotes, where shlex.quote
+# does not stop $(...) or backticks; so a folder with any other character
+# gets no terminal.
+TERM_PROJECT_OK = re.compile(r"[A-Za-z0-9_][A-Za-z0-9 ._+@,=-]{0,99}")
+
+
+def terminal_project_ok(project):
+    return bool(TERM_PROJECT_OK.fullmatch(project))
+
+
 def terminal_command(template, project, sid):
     return template.replace("{project}", shlex.quote(project)).replace("{sid}", str(sid))
 
@@ -4212,10 +4223,25 @@ class PinGate:
         return self.cfg["failures"] >= PIN_LOCK_AT
 
     def _save(self):
+        """Writes the failure count into the file as it is on disk now. When
+        the owner ran --terminal-setup during this call, the new setup wins
+        (its PIN, command and count) instead of being overwritten with this
+        call's old copy. When the count can't be saved, terminals lock for
+        this call, so a read-only state folder never means endless guesses."""
         try:
-            write_atomic(self.path, json.dumps(self.cfg, indent=1).encode())
-        except OSError as e:
-            log(f"could not save the terminal PIN failure count: {e}")
+            with open(self.path, encoding="utf-8") as f:
+                disk = json.load(f)
+            if disk.get("salt") != self.cfg["salt"] or disk.get("hash") != self.cfg["hash"]:
+                self.cfg = disk
+                self.call_failures = 0
+                self.ok = False
+                log("terminal setup changed during the call: using the new one")
+                return
+            disk["failures"] = self.cfg["failures"]
+            write_atomic(self.path, json.dumps(disk, indent=1).encode())
+        except (OSError, ValueError, KeyError) as e:
+            log(f"could not save the terminal PIN failure count ({e}): terminals locked for this call")
+            self.cfg["failures"] = PIN_LOCK_AT
 
     def check(self, pin):
         """("ok", 0), ("bad", tries left in this call) or ("locked", 0)."""
@@ -4526,6 +4552,7 @@ class TermChannel:
         env = {k: v for k, v in os.environ.items()
                if not k.startswith("SE30_") and k not in TERM_DROP_ENV}
         env["TERM"] = self.term_name
+        env["SE30_PROJECT"] = self.name
         if not env.get("SHELL") or env["SHELL"].endswith("nologin"):
             env["SHELL"] = "/bin/sh"
         return env
@@ -4599,7 +4626,7 @@ class TermChannel:
                 if self.eof:
                     await self._ended()
                     return
-        except EOFError:
+        except (EOFError, OSError):
             return
 
     async def _send_frame(self):
@@ -4617,15 +4644,19 @@ class TermChannel:
         """The program ended on its own: say so, free the number."""
         self.closing = True
         self.v2.forget(self)
-        await self.tag("X", "ended")
-        await self._reap()
+        try:
+            await self.tag("X", "ended")
+        finally:
+            await self._reap()
 
     # ---- app -> program -------------------------------------------------------
 
     def _write(self, data):
         if self.closing or self.master is None:
             return
-        self.wbuf = (self.wbuf + data)[-65536:]
+        if len(self.wbuf) + len(data) > 65536:
+            return                       # the program stopped reading: drop the new keys whole
+        self.wbuf += data
         self._flush()
 
     def _flush(self):
@@ -4755,7 +4786,7 @@ class V2:
             path = dict(list_projects(self.args)).get(parts[2])
         except (ValueError, IndexError):
             path = None
-        if path is None:
+        if path is None or not terminal_project_ok(parts[2]):
             return await refuse("not available")
         ch = TermChannel(self, sid, parts[2], path,
                          terminal_command(self.gate.cfg["command"], parts[2], sid),

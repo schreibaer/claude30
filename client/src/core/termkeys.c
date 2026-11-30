@@ -55,6 +55,8 @@ int termkeys_key(int ch, int keycode, int ctrl, char *out, int max)
             return 0;                                 /* F1 to F15 send nothing */
     if (keycode == TK_KEY_DELETE)
         return hex_byte(0x7F, out, max);          /* Delete is Backspace to a terminal */
+    if (keycode == 0x47)
+        return 0;                                 /* Clear on the keypad (char 0x1B too) */
     if (keycode == TK_KEY_ESCAPE || ch == 0x1B)
         return hex_byte(0x1B, out, max);
     if (ch == 0x03 && keycode == 0x4C)            /* keypad Enter */

@@ -260,7 +260,7 @@ resource 'DITL' (kCloseBusyAlert) {
 		{ 74, 270, 94, 350 }, Button { enabled, "Close" };
 		{ 74, 180, 94, 260 }, Button { enabled, "Cancel" };
 		{ 10, 60, 64, 350 }, StaticText { disabled,
-			"Claude is still working in \"^0\". Close the tab and stop its turn?" };
+			"^0. Close the tab and stop it?" };
 		{ 10, 14, 42, 46 }, Icon { disabled, 2 };
 	}
 };

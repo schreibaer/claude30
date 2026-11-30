@@ -1,5 +1,6 @@
 #include "termview.h"
 #include <Fonts.h>
+#include <stdio.h>
 #include <string.h>
 
 #define MONACO 4
@@ -107,13 +108,14 @@ void termview_draw(TermGrid *g, const Rect *area, Boolean all)
 
 void termview_note(TermGrid *g, const char *text)
 {
-    char pay[TG_MAX_COLS + 8];
-    long n = (long)strlen(text);
+    char pay[TG_MAX_COLS + 24];
+    long n = (long)strlen(text), k;
     if (!g || !g->cols)
         return;
     if (n > g->cols)
         n = g->cols;
-    memcpy(pay, "0 - ", 4);
-    memcpy(pay + 4, text, n);
-    termgrid_apply(g, TG_ROW, pay, 4 + n);
+    /* the last row, all of it in reverse video */
+    k = sprintf(pay, "%d 0-%d ", g->rows - 1, g->cols - 1);
+    memcpy(pay + k, text, n);
+    termgrid_apply(g, TG_ROW, pay, k + n);
 }

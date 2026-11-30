@@ -549,6 +549,7 @@ static void link_event(EventKind k, const char *t, long n)
         break;
     case EV_CLOSED:
         gPinOk = gPinSent = false;
+        memset(gPin, 0, sizeof(gPin));   /* a hang-up the person chose: the next call asks again */
         for (i = 0; i < tabs_count(); i++)
             tabs_at(i)->running = false;
         filewin_online(0, false);
@@ -621,7 +622,7 @@ static void tab_event(Tab *t, EventKind k, const char *s, long n)
         }
         break;
     case EV_TERM_SIZE:
-        if (t->grid && termgrid_apply(t->grid, TG_SIZE, s, n))
+        if (t->grid && termgrid_apply(t->grid, TG_SIZE, s, n) && t == tabs_front())
             gTermAll = true;
         break;
     case EV_TERM_ROW:
@@ -1082,6 +1083,7 @@ void session_init(void)
         copy_text(t->effort, sizeof(t->effort), gPrefs.efforts[i], (long)strlen(gPrefs.efforts[i]));
         t->stream = gPrefs.streams[i] != 0;
         if (!window_tab_init(t) || (t->term && !term_grid(t))) {
+            window_tab_free(t);
             tabs_remove(t);
             continue;
         }
@@ -1248,7 +1250,8 @@ static void term_pump(void)
                 t->term_cols = cols;
                 t->term_rows = rows;
             }
-            if (termgrid_take_damage(t->grid) && want && proto_term_front(&gProto, t->sid, 1))
+            if (termgrid_take_damage(t->grid) && want && t->grid->cols > 0
+                    && proto_term_front(&gProto, t->sid, 1))
                 t->front_sent = 1;
         }
         if (termgrid_take_bell(t->grid))
@@ -1804,10 +1807,14 @@ Boolean session_close_tab(Tab *t)
     short n;
     if (!t)
         return false;
-    if (session_tab_busy(t)) {
-        n = (short)strlen(t->project);
+    if (session_tab_busy(t) || (t->term && proto_sess_state(&gProto, t->sid) == SS_READY)) {
+        char what[200];
+        /* Closing a terminal hangs up its program: an editor loses what is unsaved. */
+        snprintf(what, sizeof(what), t->term ? "The program in the terminal for \"%s\" is still running"
+                 : "Claude is still working in \"%s\"", t->project);
+        n = (short)strlen(what);
         name[0] = (unsigned char)n;
-        memcpy(name + 1, t->project, n);
+        memcpy(name + 1, what, n);
         ParamText(name, "\p", "\p", "\p");
         if (CautionAlert(kCloseBusyAlert, NULL) != 1)
             return false;

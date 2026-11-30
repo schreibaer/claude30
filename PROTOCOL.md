@@ -337,7 +337,7 @@ Project and chat tabs never need the PIN. The PIN crosses the link in clear text
 
 | Line | Meaning |
 |---|---|
-| `<n>%O <cols> <rows> <name>` | Open session `<n>` as a terminal in the project `<name>` at that size (columns 20 to 132, rows 5 to 60; larger or smaller is clamped). Refused with `<n>X pin needed`, `already open`, `too many tabs`, `not available` (no setup, or a name not in the project list, including `*`) or `could not start: ...`. |
+| `<n>%O <cols> <rows> <name>` | Open session `<n>` as a terminal in the project `<name>` at that size (columns 20 to 132, rows 5 to 60; larger or smaller is clamped). Refused with `<n>X pin needed`, `already open`, `too many tabs`, `not available` (no setup, a name not in the project list, including `*`, or a folder name with characters other than letters, digits, space and `._+@,=-`, which could reach the shell) or `could not start: ...`. |
 | `<n>%K <keys>` | Keys for the program. `<keys>` is two hex digits per ordinary byte (Mac Roman; the bridge sends bytes of 128 and up on as UTF-8) and `~` plus a letter for a special key: `A` `B` `C` `D` up, down, right, left; `H` home; `E` end; `P` page up; `N` page down; `X` forward delete; `I` insert. The bridge picks the escape sequence the program asked for (cursor-key mode). Unknown letters and malformed text are dropped. Keep a line to 200 bytes. |
 | `<n>%S <cols> <rows>` | Change the size. The program gets SIGWINCH and the bridge redraws. |
 | `<n>%F 1` / `<n>%F 0` | The tab is in front / hidden. A hidden terminal sends nothing. `%F 1` also asks for a full redraw, so a client sends it after damage too. |

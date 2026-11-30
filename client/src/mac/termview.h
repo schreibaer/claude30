@@ -19,7 +19,7 @@ void termview_fit(const Rect *area, short *cols, short *rows);
    every row and the empty margin around the grid; else only the dirty rows.
    The grid is clean afterwards. g may be NULL: the area is erased. */
 void termview_draw(TermGrid *g, const Rect *area, Boolean all);
-/* Writes one line of text at the top of g (a notice such as "The host has no
+/* Writes one line of text on the last row of g, in reverse video (a notice such as "The host has no
    terminals") and marks it dirty. */
 void termview_note(TermGrid *g, const char *text);
 

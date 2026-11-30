@@ -16,7 +16,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends git ca-certificates tmux neovim \
  && rm -rf /var/lib/apt/lists/* \
  && : "${SDK_VERSION:?build with --build-arg SDK_VERSION=<claude-agent-sdk version>}" \
- && pip install --no-cache-dir "claude-agent-sdk==${SDK_VERSION}" pyte \
+ && pip install --no-cache-dir "claude-agent-sdk==${SDK_VERSION}" pyte==0.8.2 \
  && ln -s "$(python -c 'import claude_agent_sdk, os; print(os.path.join(os.path.dirname(claude_agent_sdk.__file__), "_bundled", "claude"))')" /usr/local/bin/claude \
  && test -x /usr/local/bin/claude \
  && useradd --uid 1000 --create-home --home-dir /home/bridge --shell /usr/sbin/nologin bridge
