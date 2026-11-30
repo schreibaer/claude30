@@ -1185,8 +1185,110 @@ static void test_rules_capability(void)
     CHECK_EQ_LONG(R.nsent, 0);
 }
 
+/* Terminal tabs: the term word, the PIN, %-tags only for terminal sessions. */
+static void connect_term(void)
+{
+    proto_connect(&P, "ATDTbridge", now);
+    feed("AT\r\nOK\r\n");
+    feed("CONNECT 57600\r\n");
+    feed("> \r\n> #HELLO SE30 2\r\n#OK se30bridge 2 files=rw term\r\nP[\r\nP alpha\r\nP]\r\n");
+    clear_rec();
+}
+
+static void test_terminal(void)
+{
+    int i;
+    reset();
+    connect_online();
+    CHECK(!proto_term_cap(&P));
+    CHECK(!proto_send_pin(&P, "1234"));
+    CHECK(!proto_open_term(&P, 1, "alpha", 80, 24));
+    CHECK_EQ_LONG(R.nsent, 0);
+
+    reset();
+    connect_term();
+    CHECK(proto_term_cap(&P));
+    CHECK(!proto_send_pin(&P, ""));
+    CHECK(!proto_send_pin(&P, "12 34"));
+    CHECK(proto_send_pin(&P, "1234"));
+    CHECK_EQ_LONG(count_sent("!PIN 1234\r"), 1);
+    feed("#PIN bad 2\r\n");
+    i = find(EV_PIN);
+    CHECK(i >= 0 && R.sid[i] == 0 && strcmp(R.text[i], "bad 2") == 0);
+    feed("#PIN locked\r\n#PIN ok\r\n");
+    CHECK_EQ_LONG(count(EV_PIN), 3);
+    CHECK_EQ_LONG(P.dropped, 0);
+
+    /* open refused */
+    clear_rec();
+    CHECK(proto_open_term(&P, 3, "alpha", 84, 22));
+    CHECK_EQ_LONG(count_sent("3%O 84 22 alpha\r"), 1);
+    CHECK(proto_is_term(&P, 3));
+    feed("3X pin needed\r\n");
+    i = find(EV_OPEN_FAILED);
+    CHECK(i >= 0 && strcmp(R.text[i], "pin needed") == 0);
+    CHECK(!proto_is_term(&P, 3));
+    CHECK_EQ_LONG(proto_sess_state(&P, 3), SS_NONE);
+
+    /* open, frames, keys */
+    clear_rec();
+    CHECK(proto_open_term(&P, 3, "alpha", 84, 22));
+    CHECK(!proto_term_keys(&P, 3, "6a"));            /* not open yet */
+    feed("3O alpha\r\n");
+    CHECK_EQ_LONG(proto_sess_state(&P, 3), SS_READY);
+    CHECK_EQ_LONG(count(EV_OPENED), 1);
+    CHECK_EQ_LONG(count(EV_READY), 1);
+    feed("W\r\n3%S 84 22\r\n3%R 0 - $ nvim\r\n3%R 1 2-4 hello\r\n3%U 0 21 1\r\n3%C 4 0 1\r\n3%G\r\n");
+    CHECK_EQ_LONG(count(EV_TERM_SIZE), 1);
+    CHECK_EQ_LONG(count(EV_TERM_ROW), 2);
+    CHECK_EQ_LONG(count(EV_TERM_SCROLL), 1);
+    CHECK_EQ_LONG(count(EV_TERM_CURSOR), 1);
+    CHECK_EQ_LONG(count(EV_TERM_BELL), 1);
+    i = find(EV_TERM_ROW);
+    CHECK(strcmp(R.text[i], "0 - $ nvim") == 0);
+    CHECK_EQ_LONG(P.dropped, 0);
+    clear_rec();
+    CHECK(proto_term_keys(&P, 3, "6a6a~D"));
+    CHECK_EQ_LONG(count_sent("3%K 6a6a~D\r"), 1);
+    CHECK(proto_term_size(&P, 3, 90, 30));
+    CHECK_EQ_LONG(count_sent("3%S 90 30\r"), 1);
+    CHECK(proto_term_front(&P, 3, 0));
+    CHECK(proto_term_front(&P, 3, 1));
+    CHECK_EQ_LONG(count_sent("3%F 0\r"), 1);
+    CHECK_EQ_LONG(count_sent("3%F 1\r"), 1);
+    CHECK(!proto_term_keys(&P, 3, ""));
+    CHECK(!proto_term_keys(&P, 1, "6a"));            /* not a terminal */
+
+    /* a terminal never takes Claude lines */
+    clear_rec();
+    feed("3T hello\r\n3>\r\n3Q 4 Bash x\r\n");
+    CHECK_EQ_LONG(count(EV_TEXT), 0);
+    CHECK_EQ_LONG(count(EV_PERM_BEGIN), 0);
+    CHECK_EQ_LONG(proto_sess_state(&P, 3), SS_READY);
+
+    /* it ends */
+    feed("3X ended\r\n");
+    CHECK_EQ_LONG(count(EV_SESSION_CLOSED), 1);
+    CHECK_EQ_LONG(proto_sess_state(&P, 3), SS_NONE);
+    CHECK(!proto_is_term(&P, 3));
+
+    /* a project session ignores % lines */
+    open_ready(1, "alpha");
+    feed("1%R 0 - x\r\n1%C 0 0 1\r\n");
+    CHECK_EQ_LONG(count(EV_TERM_ROW), 0);
+    CHECK_EQ_LONG(count(EV_TERM_CURSOR), 0);
+
+    /* link loss clears everything */
+    CHECK(proto_open_term(&P, 4, "alpha", 80, 24));
+    feed("4O alpha\r\n");
+    feed("NO CARRIER\r\n");
+    CHECK(!proto_is_term(&P, 4));
+    CHECK(!proto_term_cap(&P));
+}
+
 int main(void)
 {
+    test_terminal();
     test_rules_capability();
     test_changes_capability();
     test_cmds_capability();

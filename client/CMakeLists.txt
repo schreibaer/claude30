@@ -29,6 +29,8 @@ add_application(Claude30
     src/core/rules.c
     src/core/speedroute.c
     src/core/modemcfg.c
+    src/core/termgrid.c
+    src/core/termkeys.c
     src/mac/main.c
     src/mac/serial.c
     src/mac/modem.c
