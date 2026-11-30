@@ -15,6 +15,8 @@ python3 -m venv .venv
 chmod +x run.sh
 ```
 
+For terminal tabs (below) also run `.venv/bin/pip install pyte`.
+
 The bridge uses the same login as your `claude` command. Run `claude` once in a normal terminal first if you haven't signed in.
 
 ## Run it
@@ -41,7 +43,7 @@ Besides project tabs you can open a chat: a short-lived conversation that belong
 
 ### Streaming answers
 
-Claude30's **Session > Stream Answers** switch (per tab, off by default) shows Claude's prose as it is written, in pieces of a few words, instead of after the whole message is done. Code blocks still arrive one finished line at a time. ZTerm and tty mode do not stream.
+Claude30's **Session > Stream Answers** switch (per tab, on by default) shows Claude's prose as it is written, in pieces of a few words, instead of after the whole message is done. Code blocks still arrive one finished line at a time. ZTerm and tty mode do not stream.
 
 Claude's Markdown shows as styled text in the transcript: bold, italic, code in Monaco, headings, lists, quotes, links, rules and tables. ZTerm and tty mode see plain text.
 
@@ -77,6 +79,25 @@ When the project is a git repository, the SE/30 can also open a read-only list o
 
 The link is unencrypted, and `--files` applies to anyone who can dial in. Use `ro` or `off` if that matters on your network.
 
+### Terminal tabs
+
+Claude30 can open a **terminal tab**: a full-screen program such as `tmux` or `nvim`, running on the host and drawn on the SE/30, next to your Claude tabs on the same link. The bridge runs the program in a pseudo-terminal, keeps its screen with the `pyte` module and sends Claude30 only the rows that changed, as plain text with reverse video as the one attribute (colours, bold and underline are dropped). Claude30 sizes the screen to its window (84 columns wide on the SE/30's own screen).
+
+A terminal runs a command as you, so it stays off until you set it up once on the host. The bridge keeps running and needs no login from you afterwards:
+
+```sh
+.venv/bin/pip install pyte
+.venv/bin/python bridge.py --terminal-setup
+```
+
+It asks for the command, the `TERM` the program sees and a PIN (6 to 16 characters, no spaces), then writes `terminal.json` (mode 0600, PIN stored as a salted hash) in the bridge's state folder (`~/.se30bridge`, or `--state-dir`). The bridge reads it at the start of each call, so no restart is needed. Run the setup again to change the command or PIN, or `rm ~/.se30bridge/terminal.json` to turn terminals off. In the Docker image run it as `docker compose run --rm -it --entrypoint python bridge /app/bridge.py --terminal-setup`.
+
+The command goes through `/bin/sh -c`, in the project's folder; `{project}` is the folder's name. A good one is `tmux new -A -s se30-{project}`: the tmux session outlives the call, so after a dropped link a new terminal tab picks up where you were (a bare `nvim` would be hung up with the call). The command is fixed on the host: nothing typed on the SE/30 chooses it.
+
+On the SE/30, **Session > New Terminal** lists your projects; pick one and type the PIN once per call (Claude30 keeps it in memory only, so a redial after a Wi-Fi drop does not ask again). Every key goes to the program, with Delete as backspace and Esc, arrows, Home, End, Page Up and Page Down as you would expect; Cmd-V pastes and Cmd-period sends Ctrl-C. A terminal needs no Claude and no tokens, and counts as one of the six tabs.
+
+What keeps this safe on a bridge that is always on: only the WiFi232's address may call (`--allow`); the command is on the host, not on the SE/30; a wrong PIN counts, three wrong tries end terminals for that call, and ten in a row over all calls lock them until you run `--terminal-setup` again. The PIN crosses the Wi-Fi link as clear text, like everything else on it: this keeps other callers out, not someone who can read your network. Terminals are not available in ZTerm or the tty mode.
+
 ## Run it on a Raspberry Pi (Docker)
 
 The bridge also runs as a Docker image, so a Raspberry Pi can be the always-on host and your Mac can sleep. GitHub builds `ghcr.io/schreibaer/claude30-bridge` for 64-bit ARM and amd64 on every change to the bridge, and weekly so it carries a current Claude Code.
@@ -88,7 +109,7 @@ You need a Pi with a **64-bit OS** (Raspberry Pi OS 64-bit or Ubuntu arm64; Clau
 3. Set `WIFI232_IP`, `PROJECTS_DIR` (the folder with your projects) and `PUID`/`PGID` (the owner of the projects folder; run `id`). Create the data folder yourself, as that user: `mkdir -p data`. Docker would otherwise create it as root and the bridge could not write its state.
 4. Try it first without Claude: add a line `- --demo` at the end of `command:` in `compose.yaml`, run `docker compose up -d`, and dial the Pi from the SE/30 (`ATDT<pi-ip>:2324`). Then remove that line and run `docker compose up -d` again.
 
-The container uses the Pi's own network, so the bridge sees the WiFi232's real address and `--allow` works as on the Mac. Conversations started on the Mac do not move to the Pi.
+The container uses the Pi's own network, so the bridge sees the WiFi232's real address and `--allow` works as on the Mac. Conversations started on the Mac do not move to the Pi. The image has `tmux`, `neovim` and `pyte`, so terminal tabs work there once you run the terminal setup (see Terminal tabs).
 
 Update with `docker compose pull && docker compose up -d`. If a new image misbehaves, set `image:` to an earlier `sha-<commit>` tag (listed on the package page) and run `docker compose up -d`. The first time, the package may be private: make it public in its settings on GitHub, or run `docker login ghcr.io` on the Pi with a token that can read packages.
 

@@ -72,6 +72,14 @@ class SetupFileTest(unittest.TestCase):
         self.state = tempfile.mkdtemp(prefix="se30state")
         self.addCleanup(shutil.rmtree, self.state, True)
 
+    def test_pin_rules_match_the_mac_dialog(self):
+        # The Mac's PIN dialog takes 16 characters at most and no spaces.
+        self.assertIsNone(bridge.pin_problem("s" * 16))
+        self.assertIsNotNone(bridge.pin_problem("s" * 17))
+        self.assertIsNotNone(bridge.pin_problem("short"))
+        self.assertIsNotNone(bridge.pin_problem("two words"))
+        self.assertIsNotNone(bridge.pin_problem("caf\u00e9-pin"))
+
     def test_setup_file_is_private_and_holds_no_pin(self):
         bridge.write_terminal_config(self.state, "tmux new -A -s x-{project}", PIN)
         path = bridge.terminal_path(self.state)

@@ -13,6 +13,11 @@ accepts the WiFi232's TCP call itself and starts one bridge per call). Two modes
                         conversations ("tabs") in different projects, plus
                         browsing, reading and saving project files.
 
+Terminal tabs (version 2 only, off until `bridge.py --terminal-setup` has written
+terminal.json and the pyte module is installed): a program such as tmux or nvim
+runs in a pty, a pyte screen holds what it drew and the app gets changed rows
+as plain lines. A PIN asked once per call guards them.
+
 See PROTOCOL.md for details.
 
     python bridge.py --cwd ~/code/myproject           # real Claude
@@ -4081,7 +4086,7 @@ class Channel:
 
 TERMINAL_FILE = "terminal.json"   # the host owner's one-time setup (--terminal-setup)
 PIN_MIN_LEN = 6
-PIN_MAX_LEN = 64
+PIN_MAX_LEN = 16                  # what the Mac's PIN dialog takes
 PIN_CALL_TRIES = 3                # wrong PINs a call may try before terminals are refused
 PIN_LOCK_AT = 10                  # wrong PINs in a row, over all calls, that lock them
 PIN_SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1, "dklen": 32}
@@ -4103,8 +4108,8 @@ def pin_problem(pin):
     """Why a PIN is not acceptable at setup, or None."""
     if not PIN_MIN_LEN <= len(pin) <= PIN_MAX_LEN:
         return f"the PIN must be {PIN_MIN_LEN} to {PIN_MAX_LEN} characters"
-    if not (pin.isascii() and pin.isprintable()) or pin != pin.strip():
-        return "the PIN may use only plain keyboard characters, with no space at either end"
+    if not (pin.isascii() and pin.isprintable()) or " " in pin:
+        return "the PIN may use only plain keyboard characters, with no spaces"
     return None
 
 

@@ -4,7 +4,8 @@
   1. a demo call gets the demo banner,
   2. a caller outside --allow gets nothing,
   3. docker stop ends a container with a live call quickly and cleanly,
-  4. the bundled `claude --version` runs as the image's default user.
+  4. the bundled `claude --version` runs as the image's default user,
+  5. tmux, nvim and the pyte module are there for terminal tabs.
 
 Standard library only. Needs docker; the container uses the host's network
 (as it does on the Pi), so the ports are on 127.0.0.1.
@@ -72,6 +73,10 @@ def main(image):
 
     out = sh("docker", "run", "--rm", "--entrypoint", "claude", image, "--version", check=False)
     check(out.returncode == 0 and out.stdout.strip(), f"claude --version: {out.stdout.strip() or out.stderr.strip()}")
+
+    out = sh("docker", "run", "--rm", "--entrypoint", "sh", image, "-c",
+             "tmux -V && nvim --version | head -n 1 && python -c 'import pyte'", check=False)
+    check(out.returncode == 0, f"terminal tab tools: {out.stdout.strip().replace(chr(10), '; ') or out.stderr.strip()}")
 
     port = free_port()
     name = start(image, port, "127.0.0.1")
