@@ -83,7 +83,7 @@ resource 'MENU' (kEditMenu) {
 };
 
 resource 'MENU' (kSessionMenu) {
-	kSessionMenu, textMenuProc, 0x7FFEF777, enabled, "Session",
+	kSessionMenu, textMenuProc, 0x7FFDEF77, enabled, "Session",
 	{
 		"Connect", noIcon, "K", noMark, plain;
 		"Disconnect", noIcon, "D", noMark, plain;
@@ -95,6 +95,7 @@ resource 'MENU' (kSessionMenu) {
 		"-", noIcon, noKey, noMark, plain;
 		"New Tab\0xC9", noIcon, "T", noMark, plain;
 		"New Chat", noIcon, "N", noMark, plain;
+		"New Terminal\0xC9", noIcon, noKey, noMark, plain;
 		"Close Tab", noIcon, noKey, noMark, plain;
 		"-", noIcon, noKey, noMark, plain;
 		"Model and Effort\0xC9", noIcon, "M", noMark, plain;
@@ -479,5 +480,21 @@ resource 'DITL' (kFindDialog) {
 		{ 58, 110, 78, 180 }, Button { enabled, "Cancel" };
 		{ 30, 14, 46, 258 }, EditText { enabled, "" };
 		{ 8, 14, 26, 258 }, StaticText { disabled, "Find in this window:" };
+	}
+};
+
+/* ---- PIN for terminal tabs ------------------------------------------------- */
+
+resource 'DLOG' (kPinDialog) {
+	{ 90, 120, 176, 392 },
+	dBoxProc, invisible, noGoAway, 0,
+	kPinDialog, "", alertPositionMainScreen
+};
+resource 'DITL' (kPinDialog) {
+	{
+		{ 58, 192, 78, 262 }, Button { enabled, "OK" };
+		{ 58, 110, 78, 180 }, Button { enabled, "Cancel" };
+		{ 30, 14, 46, 258 }, EditText { enabled, "" };
+		{ 8, 14, 26, 258 }, StaticText { disabled, "PIN for terminals on the host:" };
 	}
 };

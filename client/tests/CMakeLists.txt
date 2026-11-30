@@ -49,6 +49,7 @@ if(PYTHON3 AND UNIX)
     target_link_libraries(test_bridge_session core)
     target_compile_definitions(test_bridge_session PRIVATE
         BRIDGE_PY="${CMAKE_CURRENT_SOURCE_DIR}/../../bridge.py"
+        BRIDGE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../.."
         STRESS_PY="${CMAKE_CURRENT_SOURCE_DIR}/../../tools/emu/stress_bridge.py")
     add_test(NAME test_bridge_session COMMAND test_bridge_session)
 endif()

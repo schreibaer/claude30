@@ -43,6 +43,8 @@ add_application(Claude30
     src/mac/picker.c
     src/mac/modeldlg.c
     src/mac/finddlg.c
+    src/mac/pindlg.c
+    src/mac/termview.c
     src/mac/logwin.c
     src/mac/opendlg.c
     src/mac/filewin.c

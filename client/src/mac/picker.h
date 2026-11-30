@@ -12,8 +12,10 @@
 
 typedef enum { PICK_NONE, PICK_PROJECT, PICK_CHAT } PickResult;
 /* PICK_PROJECT comes with the chosen project's name. The New Chat button is
-   shown only when chat_ok (the bridge offers chats). */
-PickResult picker_run(char *name, short max, Boolean chat_ok);
+   shown only when chat_ok (the bridge offers chats). With term, the same
+   list picks a folder for a terminal tab: no chat button, and the folders
+   marked open are the ones that already have a terminal. */
+PickResult picker_run(char *name, short max, Boolean chat_ok, Boolean term);
 /* The bridge sent its project list again. */
 void picker_projects_changed(void);
 

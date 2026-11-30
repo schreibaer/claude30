@@ -46,12 +46,13 @@
 #define kFoldItem       7
 #define kNewTabItem     9
 #define kNewChatItem    10
-#define kCloseTabItem   11
-#define kModelItem      13
-#define kStreamItem     14
-#define kPlanItem       15
-#define kChangesItem    16
-#define kLinkTestItem   18
+#define kNewTermItem    11
+#define kCloseTabItem   12
+#define kModelItem      14
+#define kStreamItem     15
+#define kPlanItem       16
+#define kChangesItem    17
+#define kLinkTestItem   19
 
 /* Window */
 #define kMainWindow     128
@@ -74,6 +75,7 @@
 #define kModelDialog    143
 #define kFindDialog     144
 #define kRuleDialog     145     /* 144 is the Find dialog */
+#define kPinDialog      146
 
 #define kRedialButton   1
 
@@ -132,6 +134,11 @@
 #define kModelEffortLabel 5
 #define kModelEffort0   6       /* six radio buttons: default, low, medium, high, xhigh, max */
 #define kModelEffort5   11
+
+#define kPinOK          1
+#define kPinCancel      2
+#define kPinField       3
+#define kPinLabel       4
 
 #define kFindOK         1
 #define kFindCancel     2

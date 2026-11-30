@@ -7,6 +7,7 @@
 #include "mascot.h"
 #include "modem.h"
 #include "prefs.h"
+#include "termview.h"
 #include "resources.h"
 #include "toolbox.h"
 #include <Fonts.h>
@@ -21,6 +22,7 @@
 #define SCROLL_UNIT  4      /* pixels per scroll bar step; keeps values in a short */
 #define INPUT_MAX    8000L
 #define MARGIN       4
+#define TERM_FRONT   (gTab && gTab->term)
 #define TAB_H        16     /* the tab strip */
 #define TAB_MAX_W    120
 
@@ -35,6 +37,7 @@ static TEHandle gInput;       /* the front tab's input area, or NULL */
 static TEHandle gFocus;       /* the one that has the selection for Copy */
 static ControlHandle gScroll, gSend;
 static Rect gTabsRect, gTransView, gInputView, gStatusRect;
+static Rect gTermRect;         /* a terminal tab's screen: all of the area under the strip */
 static Rect gSpotRect;         /* the mascot's place beside Send while text is typed */
 static Rect gSendRect;         /* the Send button */
 static Rect gTriRect;          /* the collapse triangle on the line above the input */
@@ -155,6 +158,8 @@ static void layout(void)
     SetRect(&gTabsRect, r.left, r.top, r.right, r.top + TAB_H);
     SetRect(&gTransView, r.left + MARGIN, gTabsRect.bottom + MARGIN, r.right - reserve - MARGIN,
             inputTop - MARGIN);
+    SetRect(&gTermRect, r.left + MARGIN, gTabsRect.bottom + MARGIN, r.right - MARGIN,
+            statusTop - MARGIN);
     SetRect(&gPosRect, r.right - POS_W + 1, gTabsRect.bottom, r.right, gTransView.bottom + MARGIN);
     SetRect(&gHeartRect, r.right - MARGIN - HB_W, r.bottom - 1 - HB_H, r.right - MARGIN, r.bottom - 1);
     SetRect(&gStatusRect, r.left + MARGIN, statusTop + 2, gHeartRect.left - 4, r.bottom - 1);
@@ -421,6 +426,19 @@ static void fit_tab(Tab *t)
     quiet_end(t->input);
 }
 
+/* A terminal tab has no scroll bar and no Send button. */
+static void apply_chrome(void)
+{
+    if (gBarHidden || TERM_FRONT)
+        HideControl(gScroll);
+    else
+        ShowControl(gScroll);
+    if (TERM_FRONT)
+        HideControl(gSend);
+    else
+        ShowControl(gSend);
+}
+
 /* Moves the scroll bar, Send button and text views after a resize. */
 static void relayout(void)
 {
@@ -435,14 +453,11 @@ static void relayout(void)
 
     r = gWin->portRect;
     SetRect(&gMarkRect, 0, 0, 0, 0);     /* the whole window is redrawn below */
-    if (gBarHidden)
-        HideControl(gScroll);
-    else
-        ShowControl(gScroll);
     MoveControl(gScroll, r.right - 16, gTabsRect.bottom - 1);
     SizeControl(gScroll, 17, (short)(gTransView.bottom + MARGIN - gTabsRect.bottom + 1));
     MoveControl(gSend, gSendRect.left, gSendRect.top);
     SizeControl(gSend, (short)(gSendRect.right - gSendRect.left), 20);
+    apply_chrome();
     sync_scrollbar();
     mascot_invalidate();
     InvalRect(&gWin->portRect);
@@ -549,6 +564,7 @@ void window_create(void)
     gWin = GetNewWindow(kMainWindow, NULL, (WindowPtr)-1);
     SetPort(gWin);
     measure_fonts();
+    termview_init();
     gCompact = gPrefs.compact_input != 0;
     gBarHidden = gPrefs.hide_scrollbar != 0;
     layout();
@@ -687,11 +703,13 @@ static void draw_frames(void)
 {
     Rect r = gWin->portRect;
     short y1 = gTransView.bottom + MARGIN, y2 = gStatusRect.top - 2;
-    MoveTo(r.left, y1);
-    LineTo(r.right, y1);
+    if (!TERM_FRONT) {
+        MoveTo(r.left, y1);
+        LineTo(r.right, y1);
+        draw_triangle();
+    }
     MoveTo(r.left, y2);
     LineTo(r.right, y2);
-    draw_triangle();
 }
 
 static short tab_width(void)
@@ -768,6 +786,11 @@ static void draw_tab(short i)
         label[2] = ' ';
         label[0] = 2;
     }
+    if (t->term) {                  /* a terminal: "$ folder" */
+        label[1 + label[0]] = '$';
+        label[2 + label[0]] = ' ';
+        label[0] = (unsigned char)(label[0] + 2);
+    }
     if (n > 255 - label[0])
         n = 255 - label[0];
     memcpy(label + 1 + label[0], t->project, n);
@@ -834,7 +857,9 @@ void window_update(void)
     gHDrawn = HP_COUNT;            /* the heart is erased too */
     window_draw_tabs();
     draw_frames();
-    if (gTrans) {
+    if (TERM_FRONT) {
+        termview_draw(gTab->grid, &gTermRect, true);
+    } else if (gTrans) {
         TEUpdate(&gTransView, gTrans);
         TEUpdate(&gInputView, gInput);
         mascot_invalidate();       /* erased above; the next idle draws it */
@@ -890,6 +915,32 @@ void window_set_status(const char *s)
         draw_status();
 }
 
+/* ---- terminal tabs ------------------------------------------------------ */
+
+void window_term_size(short *cols, short *rows)
+{
+    termview_fit(&gTermRect, cols, rows);
+}
+
+void window_term_draw(Tab *t, Boolean all)
+{
+    GrafPtr save;
+    if (!gWin || t != gTab || !t->term || !t->grid)
+        return;
+    GetPort(&save);
+    SetPort(gWin);
+    termview_draw(t->grid, &gTermRect, all);
+    SetPort(save);
+}
+
+void window_term_note(Tab *t, const char *text)
+{
+    if (!t->grid)
+        return;
+    termview_note(t->grid, text);
+    window_term_draw(t, false);
+}
+
 void window_set_send_enabled(Boolean on)
 {
     HiliteControl(gSend, on ? 0 : 255);
@@ -901,10 +952,15 @@ void window_show_tab(Tab *t)
     if (gFocus && gActive)
         TEDeactivate(gFocus);
     gTab = t;
-    gTrans = t ? t->trans : NULL;
-    gInput = t ? t->input : NULL;
+    gTrans = t && !t->term ? t->trans : NULL;
+    gInput = t && !t->term ? t->input : NULL;
     gFocus = gInput;
-    if (t) {
+    apply_chrome();
+    if (t && t->term) {
+        t->fresh = false;
+        if (t->grid)
+            termgrid_dirty_all(t->grid);
+    } else if (t) {
         t->fresh = false;
         /* Hidden records moved without drawing; settle them in the view. */
         TECalText(t->trans);
@@ -1587,6 +1643,8 @@ static void mascot_tick(void)
     short wordW = 0, left, track, mid;
     GrafPtr save;
 
+    if (TERM_FRONT)
+        return;                   /* nothing of the input box is on screen */
     if (gTab && gInput) {
         busy = gTab->running;
         waiting = session_tab_waiting(gTab);

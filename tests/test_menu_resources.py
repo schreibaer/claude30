@@ -47,6 +47,7 @@ ITEMS = {
     "kFoldItem": ("kSessionMenu", "Open or Close Fold"),
     "kNewTabItem": ("kSessionMenu", "New Tab"),
     "kNewChatItem": ("kSessionMenu", "New Chat"),
+    "kNewTermItem": ("kSessionMenu", "New Terminal"),
     "kCloseTabItem": ("kSessionMenu", "Close Tab"),
     "kModelItem": ("kSessionMenu", "Model and Effort"),
     "kStreamItem": ("kSessionMenu", "Stream Answers"),
