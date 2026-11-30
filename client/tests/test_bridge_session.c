@@ -916,6 +916,10 @@ static int grid_90(void) { return TG.cols == 90 && TG.rows == 30; }
 static void test_terminal_tab(void)
 {
     char cmd[512];
+    if (system("python3 -c 'import pyte' 2>/dev/null") != 0) {
+        fprintf(stderr, "test_terminal_tab skipped: python3 has no pyte module (pip install pyte)\n");
+        return;
+    }
     snprintf(cmd, sizeof(cmd),
              "python3 -c \"import sys; sys.path.insert(0, '%s'); import bridge; "
              "bridge.write_terminal_config('%s', 'cat', '1234')\" >/dev/null",
