@@ -1,4 +1,5 @@
 #include "tabs.h"
+#include <stdlib.h>
 #include <string.h>
 #include "window.h"
 
@@ -18,6 +19,7 @@ Tab *tabs_add(const char *project, short sid)
     t->used = true;
     t->sid = sid;
     usage_clear(&t->usage);          /* no reading yet; memset left zeros */
+    t->front_sent = -1;
     strncpy(t->project, project, TAB_NAME_MAX);
     batch_init(&t->batch);
     batch_set_rule(&t->batch, window_rule_len());
@@ -44,6 +46,11 @@ void tabs_remove(Tab *t)
     fold_free(&t->folds);
     log_close(&t->log);
     permdlg_free(&t->perm);
+    if (t->grid) {
+        termgrid_free(t->grid);
+        free(t->grid);
+        t->grid = NULL;
+    }
     t->used = false;
     if (gFront == t)
         gFront = gCount == 0 ? NULL : tabs_at(at > 0 ? at - 1 : 0);
@@ -81,7 +88,16 @@ Tab *tabs_by_project(const char *project)
 {
     short i;
     for (i = 0; i < gCount; i++)
-        if (!gTabs[gOrder[i]].chat && strcmp(gTabs[gOrder[i]].project, project) == 0)
+        if (!gTabs[gOrder[i]].chat && !gTabs[gOrder[i]].term && strcmp(gTabs[gOrder[i]].project, project) == 0)
+            return &gTabs[gOrder[i]];
+    return NULL;
+}
+
+Tab *tabs_terminal_by_project(const char *project)
+{
+    short i;
+    for (i = 0; i < gCount; i++)
+        if (gTabs[gOrder[i]].term && strcmp(gTabs[gOrder[i]].project, project) == 0)
             return &gTabs[gOrder[i]];
     return NULL;
 }

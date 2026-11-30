@@ -171,12 +171,13 @@ static void adjust_menus(void)
     enable(gSession, kConnectItem, s == ST_IDLE);
     enable(gSession, kDisconnectItem, (s != ST_IDLE && s != ST_HANGUP) || session_redial_pending()
            || session_setup_active());
-    enable(gSession, kStopItem, t && session_tab_busy(t));
-    enable(gSession, kPrevPromptItem, t != NULL && front == window_ptr());
-    enable(gSession, kNextPromptItem, t != NULL && front == window_ptr());
+    enable(gSession, kStopItem, t && (session_tab_busy(t) || (t->term && session_tab_ready(t))));
+    enable(gSession, kPrevPromptItem, t != NULL && !t->term && front == window_ptr());
+    enable(gSession, kNextPromptItem, t != NULL && !t->term && front == window_ptr());
     enable(gSession, kFoldItem, front == window_ptr() && window_fold_available());
     enable(gSession, kNewTabItem, online && tabs_count() < MAX_TABS);
     enable(gSession, kNewChatItem, session_chat_available());
+    enable(gSession, kNewTermItem, session_terminal_available());
     enable(gSession, kCloseTabItem, t != NULL);
     enable(gSession, kModelItem, session_model_available());
     enable(gSession, kStreamItem, session_stream_available());
@@ -187,13 +188,14 @@ static void adjust_menus(void)
     enable(gSession, kLinkTestItem, s == ST_IDLE);
 
     {
-        Boolean lw = logwin_is(front), can_find = fw || lw || (front == window_ptr() && t != NULL);
+        Boolean lw = logwin_is(front), tm = front == window_ptr() && t && t->term;
+        Boolean can_find = fw || lw || (front == window_ptr() && t != NULL && !t->term);
         enable(gEdit, kUndoItem, !fw && !lw && front != window_ptr());
-        enable(gEdit, kCutItem, !lw && (!fw || filewin_editable(front)));
-        enable(gEdit, kCopyItem, true);
-        enable(gEdit, kPasteItem, !lw && (!fw || filewin_editable(front)));
-        enable(gEdit, kClearItem, !lw && (!fw || filewin_editable(front)));
-        enable(gEdit, kSelectAllItem, !lw);
+        enable(gEdit, kCutItem, !tm && !lw && (!fw || filewin_editable(front)));
+        enable(gEdit, kCopyItem, !tm);
+        enable(gEdit, kPasteItem, tm ? session_tab_ready(t) : (!lw && (!fw || filewin_editable(front))));
+        enable(gEdit, kClearItem, !tm && !lw && (!fw || filewin_editable(front)));
+        enable(gEdit, kSelectAllItem, !tm && !lw);
         enable(gEdit, kFindItem, can_find);
         enable(gEdit, kFindAgainItem, can_find);
         enable(gEdit, kFindNewerItem, can_find);
@@ -450,6 +452,9 @@ static void do_menu(long choice)
                 find_again(false);
             } else if (item == kFindNewerItem) {
                 find_again(true);
+            } else if (front == window_ptr() && session_term_active()) {
+                if (item == kPasteItem)
+                    session_term_paste();
             } else if (logwin_is(front)) {
                 if (item == kCopyItem)
                     logwin_copy();
@@ -469,6 +474,7 @@ static void do_menu(long choice)
         case kFoldItem:       window_toggle_fold_key(); break;
         case kNewTabItem:     session_new_tab(); break;
         case kNewChatItem:    session_new_chat(); break;
+        case kNewTermItem:    session_new_terminal(); break;
         case kCloseTabItem:   session_close_tab(tabs_front()); break;
         case kModelItem:      session_model_dialog(); break;
         case kStreamItem:     session_stream_toggle(); break;
@@ -539,9 +545,24 @@ static void do_key(EventRecord *ev)
 {
     char ch = (char)(ev->message & charCodeMask);
     WindowPtr front = FrontWindow();
+    /* A terminal tab takes every key that is not a menu key, arrows and
+       Page Up included. */
+    if (front == window_ptr() && session_term_active() && !(ev->modifiers & cmdKey)) {
+        session_term_key(ev);
+        return;
+    }
     /* Transcript scroll keys, before the menus and the input box see them. */
     if (front == window_ptr() && window_scroll_key(ev))
         return;
+    if (front == window_ptr() && session_term_active() && (ev->modifiers & cmdKey)) {
+        if (ch == 'v' || ch == 'V') {
+            if (ev->what == keyDown)
+                session_term_paste();
+            return;
+        }
+        if (ch == '\b' || ((ev->message & keyCodeMask) >> 8) == kDeleteKeyCode)
+            return;                  /* nothing to empty */
+    }
     /* Cmd-Backspace empties the input box. Match the Delete key's code too,
        in case a keyboard layout maps it to another character under Cmd. */
     if ((ev->modifiers & cmdKey) && front == window_ptr()

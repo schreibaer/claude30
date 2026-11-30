@@ -14,6 +14,7 @@
 #include "batch.h"
 #include "log.h"
 #include "permdlg.h"
+#include "termgrid.h"
 #include "promptmarks.h"
 #include "usage.h"
 
@@ -23,6 +24,11 @@
 typedef struct Tab {
     Boolean used;
     Boolean chat;                /* a chat: no project; project holds its label */
+    Boolean term;                /* a terminal: project is the folder it runs in */
+    Boolean pin_wait;            /* a terminal waiting for the PIN to be accepted */
+    TermGrid *grid;              /* its screen (terminals), once opened */
+    short term_cols, term_rows;  /* the size last asked of the bridge */
+    signed char front_sent;      /* %F last sent: 1 front, 0 hidden, -1 not yet */
     short sid;                   /* session id, 1..6 */
     char project[TAB_NAME_MAX + 1];
     TEHandle trans;              /* transcript, styled */
@@ -67,8 +73,11 @@ short tabs_count(void);
 Tab *tabs_at(short index);       /* by position in the strip, 0-based */
 short tabs_index(const Tab *t);
 Tab *tabs_by_sid(short sid);
-/* Project tabs only: a chat labelled like a project does not match. */
+/* Project tabs only: a chat labelled like a project does not match, nor does
+   a terminal in the project's folder. */
 Tab *tabs_by_project(const char *project);
+/* Terminal tabs only. */
+Tab *tabs_terminal_by_project(const char *project);
 Tab *tabs_front(void);
 void tabs_set_front(Tab *t);
 

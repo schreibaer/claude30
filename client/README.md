@@ -122,8 +122,18 @@ Toolbox calls: Dialog Manager `GetNewDialog`, `ModalDialog` with a filter, `GetD
 **Session > Stream Answers** is a checked item for the front tab. When it is on, Claude's prose appears as it is written, in pieces of a few words, instead of all at once after a long answer; code blocks still arrive one finished line at a time, and a subagent's own text stays hidden.
 
 - It takes effect at once, even in the middle of an answer, and only for that tab.
-- New tabs and chats start with it off. A project tab remembers it when you relaunch Claude30 (a chat does not outlive its tab).
+- New tabs and chats start with it on. A project tab remembers the switch when you relaunch Claude30 (a chat does not outlive its tab). Older settings files turn it on once for the tabs they remember.
 - It is dimmed while online against a bridge without streaming (the `stream` capability word), and the tab keeps its choice for a newer bridge.
+
+### Terminal tabs
+
+**Session > New Terminal** opens a full-screen program that the host owner set up with `bridge.py --terminal-setup` (see "Terminal tabs" in the main README). The item is dimmed unless the bridge says it offers terminals (the `term` capability word).
+
+- Pick a project in the list. The first terminal of a call asks for the PIN; the dialog shows bullets, and Claude30 keeps the PIN in memory until it quits (never in the settings file) so a redial sends it again. A wrong PIN says how many tries are left; after three the call refuses terminals ("Disconnect and dial again"), and ten wrong PINs in a row lock them on the host until the owner runs the setup again.
+- The tab strip shows `$ project`. The screen is Monaco 9 on the window's area (84 columns wide at the SE/30's own screen size), plain text with reverse video; the cursor is a solid block. Resize or Full Screen and Claude30 asks the bridge for the new size.
+- Keys go to the program as typed: Return, Tab, Delete (as backspace), Esc, arrows, Home, End, Page Up and Down, forward delete and Ctrl-letters. Command keys stay menu commands. Cmd-V pastes (up to 4,000 characters), Cmd-period sends Ctrl-C, Cmd-W closes the tab and hangs up the program.
+- Claude-only items (Model, Stream Answers, Plan Mode, Show Changes, prompts, Find) are dimmed for a terminal, and the transcript, input box and Send button are not shown.
+- A terminal is remembered like a project tab. After a link loss it is opened again, and a `tmux new -A` command brings back the same session. When the program ends, the last row says so; Cmd-W closes the tab.
 
 ### Context and cost
 

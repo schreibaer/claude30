@@ -13,6 +13,11 @@ accepts the WiFi232's TCP call itself and starts one bridge per call). Two modes
                         conversations ("tabs") in different projects, plus
                         browsing, reading and saving project files.
 
+Terminal tabs (version 2 only, off until `bridge.py --terminal-setup` has written
+terminal.json and the pyte module is installed): a program such as tmux or nvim
+runs in a pty, a pyte screen holds what it drew and the app gets changed rows
+as plain lines. A PIN asked once per call guards them.
+
 See PROTOCOL.md for details.
 
     python bridge.py --cwd ~/code/myproject           # real Claude
@@ -27,24 +32,34 @@ import difflib
 import errno
 import fcntl
 import fnmatch
+import getpass
 import hashlib
+import hmac
 import ipaddress
 import json
 import os
 import re
 import secrets
 import socket
+import shlex
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
 import textwrap
 import time
 import unicodedata
 import uuid
 import zlib
+
+try:
+    import pyte          # optional: terminal tabs need it (pip install pyte)
+except ImportError:
+    pyte = None
 
 # --------------------------------------------------------------------------
 # Character set handling
@@ -4065,6 +4080,657 @@ class Channel:
             self.v2.store.put(self.token, rec)
 
 
+# --------------------------------------------------------------------------
+# Terminal tabs: a command in a pty, its screen in pyte, changed rows to the app
+# --------------------------------------------------------------------------
+
+TERMINAL_FILE = "terminal.json"   # the host owner's one-time setup (--terminal-setup)
+PIN_MIN_LEN = 6
+PIN_MAX_LEN = 16                  # what the Mac's PIN dialog takes
+PIN_CALL_TRIES = 3                # wrong PINs a call may try before terminals are refused
+PIN_LOCK_AT = 10                  # wrong PINs in a row, over all calls, that lock them
+PIN_SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1, "dklen": 32}
+TERM_COLS = (20, 132)             # what the bridge accepts; the app asks for less
+TERM_ROWS = (5, 60)
+TERM_PAYLOAD_MAX = 200            # a session line's payload, as everywhere in v2
+FRAME_QUIET = 0.02                # send a frame once output has been quiet this long
+FRAME_MAX = 0.10                  # ... or this long after its first change
+TERM_KILL_WAIT = 2.0              # between SIGHUP and SIGKILL when a terminal ends
+TERM_DROP_ENV = ("TMUX", "TMUX_PANE", "COLORTERM")
+TERM_DEFAULT_COMMAND = "tmux new -A -s se30-{project}"
+
+
+def pin_hash(pin, salt):
+    return hashlib.scrypt(pin[:256].encode("utf-8", "replace"), salt=salt, **PIN_SCRYPT)
+
+
+def pin_problem(pin):
+    """Why a PIN is not acceptable at setup, or None."""
+    if not PIN_MIN_LEN <= len(pin) <= PIN_MAX_LEN:
+        return f"the PIN must be {PIN_MIN_LEN} to {PIN_MAX_LEN} characters"
+    if not (pin.isascii() and pin.isprintable()) or " " in pin:
+        return "the PIN may use only plain keyboard characters, with no spaces"
+    return None
+
+
+def terminal_path(state_dir):
+    return os.path.join(state_dir, TERMINAL_FILE)
+
+
+def write_terminal_config(state_dir, command, pin, term="xterm-256color"):
+    """The setup file: the command to run, the TERM it sees and a hash of the
+    PIN, mode 0600 in the state folder. A new file clears the failure count."""
+    os.makedirs(state_dir, mode=0o700, exist_ok=True)
+    salt = os.urandom(16)
+    cfg = {"version": 1, "command": command, "term": term, "salt": salt.hex(),
+           "hash": pin_hash(pin, salt).hex(), "failures": 0}
+    path = terminal_path(state_dir)
+    os.close(os.open(path, os.O_WRONLY | os.O_CREAT, 0o600))
+    os.chmod(path, 0o600)
+    write_atomic(path, json.dumps(cfg, indent=1).encode())
+
+
+def load_terminal_config(state_dir):
+    """(config, None) when terminals are set up; (None, None) when they never
+    were; (None, why) when the file can't be used."""
+    path = terminal_path(state_dir)
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return None, None
+    except OSError as e:
+        return None, f"can't read {path}: {e}"
+    if st.st_mode & 0o077:
+        return None, f"{path} can be read by other users; run --terminal-setup again"
+    try:
+        with open(path, encoding="utf-8") as f:
+            cfg = json.load(f)
+        bytes.fromhex(cfg["salt"])
+        bytes.fromhex(cfg["hash"])
+        ok = (cfg["version"] == 1 and isinstance(cfg["command"], str) and cfg["command"].strip()
+              and isinstance(cfg["term"], str) and isinstance(cfg["failures"], int)
+              and cfg["failures"] >= 0)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        return None, f"{path} is not a usable setup file ({type(e).__name__}); run --terminal-setup again"
+    if not ok:
+        return None, f"{path} is not a usable setup file; run --terminal-setup again"
+    return cfg, None
+
+
+# Folder names a terminal command may carry. {project} is spliced into shell
+# text, and an owner may well write it inside double quotes, where shlex.quote
+# does not stop $(...) or backticks; so a folder with any other character
+# gets no terminal.
+TERM_PROJECT_OK = re.compile(r"[A-Za-z0-9_][A-Za-z0-9 ._+@,=-]{0,99}")
+
+
+def terminal_project_ok(project):
+    return bool(TERM_PROJECT_OK.fullmatch(project))
+
+
+def terminal_command(template, project, sid):
+    return template.replace("{project}", shlex.quote(project)).replace("{sid}", str(sid))
+
+
+def terminal_setup(state_dir):
+    """--terminal-setup: asks for the command and a PIN, writes the file."""
+    def ask(prompt, secret=False):
+        if sys.stdin.isatty():
+            return getpass.getpass(prompt) if secret else input(prompt)
+        sys.stderr.write(prompt)
+        sys.stderr.flush()
+        line = sys.stdin.readline()
+        if not line:
+            raise SystemExit("terminal setup: input ended")
+        return line.rstrip("\r\n")
+
+    path = terminal_path(state_dir)
+    err = lambda s="": print(s, file=sys.stderr)  # noqa: E731
+    err("Terminal tabs let the SE/30 run a command on this computer, as you.")
+    err("Anyone who can call this bridge and knows the PIN can use it, so pick a PIN you")
+    err("don't use elsewhere: it crosses the Wi-Fi link unencrypted.")
+    err(f"This writes {path}; the bridge reads it at the start of each call.")
+    if os.path.exists(path):
+        err("A setup already exists: this replaces it and clears its failure count.")
+    err(f"Use {{project}} for the project's folder name. Example: {TERM_DEFAULT_COMMAND}")
+    command = ask(f"Command [{TERM_DEFAULT_COMMAND}]: ").strip() or TERM_DEFAULT_COMMAND
+    term = ask("TERM the program sees [xterm-256color]: ").strip() or "xterm-256color"
+    if not re.fullmatch(r"[A-Za-z0-9._+-]{1,40}", term):
+        raise SystemExit("terminal setup: that TERM is not a terminal name")
+    pin = ask(f"PIN ({PIN_MIN_LEN}-{PIN_MAX_LEN} characters): ", secret=True)
+    problem = pin_problem(pin)
+    if problem:
+        raise SystemExit(f"terminal setup: {problem}")
+    if ask("PIN again: ", secret=True) != pin:
+        raise SystemExit("terminal setup: the two PINs differ")
+    write_terminal_config(state_dir, command, pin, term)
+    err(f"Written. Terminal tabs run this from the next call on: {command}")
+    return 0
+
+
+class PinGate:
+    """The PIN check for one call. The failure count lives in the setup file,
+    so guesses spread over calls still add up."""
+
+    def __init__(self, path, cfg):
+        self.path = path
+        self.cfg = cfg
+        self.call_failures = 0
+        self.ok = False         # a good PIN was given in this call
+
+    @property
+    def locked(self):
+        return self.cfg["failures"] >= PIN_LOCK_AT
+
+    def _save(self):
+        """Writes the failure count into the file as it is on disk now. When
+        the owner ran --terminal-setup during this call, the new setup wins
+        (its PIN, command and count) instead of being overwritten with this
+        call's old copy. When the count can't be saved, terminals lock for
+        this call, so a read-only state folder never means endless guesses."""
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                disk = json.load(f)
+            if disk.get("salt") != self.cfg["salt"] or disk.get("hash") != self.cfg["hash"]:
+                self.cfg = disk
+                self.call_failures = 0
+                self.ok = False
+                log("terminal setup changed during the call: using the new one")
+                return
+            disk["failures"] = self.cfg["failures"]
+            write_atomic(self.path, json.dumps(disk, indent=1).encode())
+        except (OSError, ValueError, KeyError) as e:
+            log(f"could not save the terminal PIN failure count ({e}): terminals locked for this call")
+            self.cfg["failures"] = PIN_LOCK_AT
+
+    def check(self, pin):
+        """("ok", 0), ("bad", tries left in this call) or ("locked", 0)."""
+        if self.locked:
+            return "locked", 0
+        if self.call_failures >= PIN_CALL_TRIES:
+            self.ok = False
+            return "bad", 0
+        good = hmac.compare_digest(pin_hash(pin, bytes.fromhex(self.cfg["salt"])),
+                                   bytes.fromhex(self.cfg["hash"]))
+        if good:
+            self.ok = True
+            if self.cfg["failures"]:
+                self.cfg["failures"] = 0
+                self._save()
+            return "ok", 0
+        self.call_failures += 1
+        self.cfg["failures"] += 1
+        self._save()
+        log(f"terminal PIN: wrong attempt {self.call_failures} in this call "
+            f"({self.cfg['failures']} in a row)")
+        if self.call_failures >= PIN_CALL_TRIES:
+            self.ok = False
+        if self.locked:
+            return "locked", 0
+        return "bad", max(0, PIN_CALL_TRIES - self.call_failures)
+
+
+# ---- the screen as lines -------------------------------------------------
+
+def term_cell(data):
+    """One screen cell as exactly one Mac Roman character."""
+    if len(data) == 1 and " " <= data < "\x7f":
+        return data
+    if not data:
+        return " "                        # the second half of a wide character
+    ch = unicodedata.normalize("NFC", data)[0]
+    o = ord(ch)
+    if o < 32 or o == 127:
+        return " "
+    if o < 127:
+        return ch
+    if unicodedata.east_asian_width(ch) in ("W", "F"):
+        return "?"
+    box = _boxchar(ch)
+    if box is not None:
+        return box
+    try:
+        ch.encode("mac_roman")
+    except UnicodeEncodeError:
+        return "?"
+    return ch
+
+
+def hl_spans(flags):
+    """Runs of true flags as ((first, last), ...) column pairs."""
+    spans, start = [], None
+    for x, on in enumerate(flags):
+        if on and start is None:
+            start = x
+        elif not on and start is not None:
+            spans.append((start, x - 1))
+            start = None
+    if start is not None:
+        spans.append((start, len(flags) - 1))
+    return tuple(spans)
+
+
+def term_snapshot(screen):
+    """[(text bytes, highlight spans)] for every row. A cell is highlighted
+    when it is reverse video or has a background colour, but not both."""
+    rows = []
+    for y in range(screen.lines):
+        line = screen.buffer.get(y)
+        chars, flags = [], []
+        for x in range(screen.columns):
+            c = line[x] if line is not None else screen.default_char
+            chars.append(term_cell(c.data))
+            flags.append(c.reverse != (c.bg != "default"))
+        rows.append(("".join(chars).encode("mac_roman"), hl_spans(flags)))
+    return rows
+
+
+def spans_text(spans):
+    return ",".join(f"{a}-{b}" for a, b in spans) or "-"
+
+
+def fit_spans(spans, room):
+    """The spans as text of at most `room` bytes: while too long, the two
+    spans with the smallest gap between them become one."""
+    spans = list(spans)
+    while len(spans_text(spans)) > room and len(spans) > 1:
+        i = min(range(len(spans) - 1), key=lambda k: spans[k + 1][0] - spans[k][1])
+        spans[i:i + 2] = [(spans[i][0], spans[i + 1][1])]
+    return spans_text(spans).encode()
+
+
+def term_row_line(sid, y, row):
+    text, spans = row
+    text = text.rstrip(b" ")
+    head = f"{y} ".encode()
+    sp = fit_spans(spans, TERM_PAYLOAD_MAX - len(head) - 1 - len(text))
+    line = f"{sid}%R ".encode() + head + sp
+    return line + b" " + text if text else line
+
+
+def shift_rows(rows, top, bottom, k, blank):
+    """rows with top..bottom moved up by k (down when k is negative), the
+    rows that come in left blank: what the app does for %U."""
+    out = list(rows)
+    if k > 0:
+        out[top:bottom + 1] = rows[top + k:bottom + 1] + [blank] * k
+    else:
+        m = -k
+        out[top:bottom + 1] = [blank] * m + rows[top:bottom + 1 - m]
+    return out
+
+
+def plan_scroll(old, new, blank):
+    """(top, bottom, k) when scrolling a region of old by k rows first saves
+    row lines, else None."""
+    n = len(new)
+    changed = [new[i] != old[i] for i in range(n)]
+    base = sum(changed)
+    if base < 3:
+        return None
+    best, best_cost = None, base
+    for s in range(-(n - 1), n):
+        if s == 0:
+            continue
+        i = 0
+        while i < n:
+            if 0 <= i + s < n and new[i] == old[i + s]:
+                a = i
+                while i < n and 0 <= i + s < n and new[i] == old[i + s]:
+                    i += 1
+                c = i - 1
+                if c - a + 1 >= 2 and any(changed[a:c + 1]):
+                    top, bottom = (a, c + s) if s > 0 else (a + s, c)
+                    sim = shift_rows(old, top, bottom, s, blank)
+                    cost = 1 + sum(1 for r in range(n) if new[r] != sim[r])
+                    if cost < best_cost:
+                        best, best_cost = (top, bottom, s), cost
+            else:
+                i += 1
+    return best
+
+
+def term_frame(sid, now, sent, cursor, sent_cursor, bell=False):
+    """The lines that bring an app showing `sent` (None: unknown, so draw
+    everything) to `now`, ending with the cursor. [] when nothing changed."""
+    lines = []
+    if sent is None:
+        lines.append(f"{sid}%S {len(now[0][0]) if now else 0} {len(now)}".encode())
+    else:
+        blank = (b" " * len(now[0][0]), ()) if now else (b"", ())
+        scroll = plan_scroll(sent, now, blank)
+        if scroll:
+            top, bottom, k = scroll
+            lines.append(f"{sid}%U {top} {bottom} {k}".encode())
+            sent = shift_rows(sent, top, bottom, k, blank)
+    for y, row in enumerate(now):
+        if sent is None or sent[y] != row:
+            lines.append(term_row_line(sid, y, row))
+    if bell:
+        lines.append(f"{sid}%G".encode())
+    if lines or cursor != sent_cursor:
+        lines.append(f"{sid}%C {cursor[0]} {cursor[1]} {cursor[2]}".encode())
+    return lines
+
+
+# ---- keys ----------------------------------------------------------------
+
+TERM_SPECIAL = {   # ~<letter> in a %K line: (normal sequence, application-cursor sequence)
+    "A": ("\x1b[A", "\x1bOA"), "B": ("\x1b[B", "\x1bOB"),
+    "C": ("\x1b[C", "\x1bOC"), "D": ("\x1b[D", "\x1bOD"),
+    "H": ("\x1b[H", "\x1bOH"), "E": ("\x1b[F", "\x1bOF"),
+    "P": ("\x1b[5~", "\x1b[5~"), "N": ("\x1b[6~", "\x1b[6~"),
+    "X": ("\x1b[3~", "\x1b[3~"), "I": ("\x1b[2~", "\x1b[2~"),
+}
+
+
+def term_keys(payload, app_cursor=False):
+    """The bytes for a %K payload: hex pairs (Mac Roman, sent on as UTF-8)
+    and ~ plus a letter for a special key. Anything malformed is dropped."""
+    out = bytearray()
+    i = 0
+    while i < len(payload):
+        if payload[i] == "~":
+            seqs = TERM_SPECIAL.get(payload[i + 1:i + 2])
+            i += 2
+            if seqs:
+                out += seqs[1 if app_cursor else 0].encode()
+            continue
+        pair = payload[i:i + 2]
+        i += 2
+        try:
+            b = int(pair, 16) if len(pair) == 2 and pair.isalnum() else None
+        except ValueError:
+            b = None
+        if b is None:
+            break
+        out += bytes([b]) if b < 0x80 else bytes([b]).decode("mac_roman").encode("utf-8")
+    return bytes(out)
+
+
+def _take_tty():
+    """In the child, after setsid: make the pty (fd 0) its controlling
+    terminal, so Ctrl-C reaches it and a resize sends SIGWINCH."""
+    try:
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+    except OSError:
+        pass
+
+
+if pyte is not None:
+    class TermScreen(pyte.Screen):
+        """pyte's screen plus what real programs need of it: the alternate
+        screen (neovim, less), answers to the program's queries, a bell flag,
+        and no 132-column switch."""
+
+        ALT_MODES = (47, 1047, 1049)
+
+        def __init__(self, cols, rows):
+            super().__init__(cols, rows)
+            self.out = None          # writes bytes to the program
+            self.belled = False
+            self._saved = None       # the normal screen while the alternate one shows
+
+        def write_process_input(self, data):
+            if self.out:
+                self.out(data.encode())
+
+        def bell(self, *args):
+            self.belled = True
+
+        def set_mode(self, *modes, **kwargs):
+            if kwargs.get("private"):
+                if any(m in self.ALT_MODES for m in modes):
+                    self._enter_alt()
+                modes = tuple(m for m in modes if m not in self.ALT_MODES and m != 3)
+            super().set_mode(*modes, **kwargs)
+
+        def reset_mode(self, *modes, **kwargs):
+            if kwargs.get("private"):
+                if any(m in self.ALT_MODES for m in modes):
+                    self._leave_alt()
+                modes = tuple(m for m in modes if m not in self.ALT_MODES and m != 3)
+            super().reset_mode(*modes, **kwargs)
+
+        def _enter_alt(self):
+            if self._saved is not None:
+                return
+            self._saved = ({y: dict(line) for y, line in self.buffer.items()},
+                           self.cursor.x, self.cursor.y)
+            self.erase_in_display(2)
+            self.cursor_position()
+
+        def _leave_alt(self):
+            if self._saved is None:
+                return
+            lines, x, y = self._saved
+            self._saved = None
+            self.buffer.clear()
+            for row, cells in lines.items():
+                self.buffer[row].update(cells)
+            self.cursor.x, self.cursor.y = x, y
+
+
+class TermChannel:
+    """One v2 terminal tab: the host owner's command in a pty, run in the
+    project's folder, its screen kept in pyte and sent as row lines."""
+
+    def __init__(self, v2, sid, name, path, command, term_name, cols, rows):
+        self.v2 = v2
+        self.term = v2.term
+        self.sid = sid
+        self.name = name
+        self.path = path
+        self.command = command
+        self.term_name = term_name
+        self.token = None            # what V2 expects of a channel
+        self.closing = False
+        self.busy = False
+        self.cols = min(max(cols, TERM_COLS[0]), TERM_COLS[1])
+        self.rows = min(max(rows, TERM_ROWS[0]), TERM_ROWS[1])
+        self.screen = TermScreen(self.cols, self.rows)
+        self.stream = pyte.ByteStream(self.screen)
+        self.screen.out = self._write
+        self.sent = None             # rows the app shows (None: unknown, draw all)
+        self.sent_cursor = None
+        self.front = True
+        self.master = None
+        self.proc = None
+        self.dirty = asyncio.Event()
+        self.eof = False
+        self.framer = None
+        self.wbuf = b""
+
+    def discard_chat(self):
+        pass
+
+    async def tag(self, t, payload=""):
+        line = f"{self.sid}{t}" + (f" {payload}" if payload else "")
+        await self.term.send_line(transliterate(line, "macroman"))
+
+    def _environment(self):
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("SE30_") and k not in TERM_DROP_ENV}
+        env["TERM"] = self.term_name
+        env["SE30_PROJECT"] = self.name
+        if not env.get("SHELL") or env["SHELL"].endswith("nologin"):
+            env["SHELL"] = "/bin/sh"
+        return env
+
+    def _winsize(self, fd):
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", self.rows, self.cols, 0, 0))
+
+    async def start(self):
+        master, slave = os.openpty()
+        try:
+            self._winsize(slave)
+            self.proc = await asyncio.create_subprocess_exec(
+                "/bin/sh", "-c", self.command, stdin=slave, stdout=slave, stderr=slave,
+                cwd=self.path, env=self._environment(), start_new_session=True,
+                preexec_fn=_take_tty)
+        except BaseException:
+            os.close(master)
+            raise
+        finally:
+            os.close(slave)
+        self.master = master
+        os.set_blocking(master, False)
+        asyncio.get_running_loop().add_reader(master, self._readable)
+
+    async def begin(self):
+        """Announces the tab; the first frame follows once output settles."""
+        await self.tag("O", self.name)
+        self.dirty.set()
+        self.framer = asyncio.ensure_future(self._frames())
+
+    # ---- program -> screen -------------------------------------------------
+
+    def _readable(self):
+        try:
+            data = os.read(self.master, 16384)
+        except BlockingIOError:
+            return
+        except OSError:
+            data = b""               # EIO: nothing holds the pty open any more
+        if not data:
+            asyncio.get_running_loop().remove_reader(self.master)
+            self.eof = True
+            self.dirty.set()
+            return
+        try:
+            self.stream.feed(data)
+        except Exception as e:  # noqa: BLE001 - a parser slip must not end the call
+            log(f"terminal {self.sid}: could not read the program's output: {e}")
+        self.dirty.set()
+
+    async def _frames(self):
+        loop = asyncio.get_running_loop()
+        try:
+            while not self.closing:
+                await self.dirty.wait()
+                if self.closing:
+                    return
+                if not self.front and not self.eof:
+                    self.dirty.clear()       # a hidden terminal sends nothing
+                    continue
+                t0 = loop.time()
+                while not self.eof:
+                    self.dirty.clear()
+                    try:
+                        await asyncio.wait_for(self.dirty.wait(), FRAME_QUIET)
+                    except asyncio.TimeoutError:
+                        break
+                    if loop.time() - t0 >= FRAME_MAX:
+                        break
+                await self._send_frame()
+                if self.eof:
+                    await self._ended()
+                    return
+        except (EOFError, OSError):
+            return
+
+    async def _send_frame(self):
+        s = self.screen
+        now = term_snapshot(s)
+        cursor = (min(s.cursor.y, s.lines - 1), min(s.cursor.x, s.columns - 1),
+                  0 if s.cursor.hidden else 1)
+        bell, s.belled = s.belled, False
+        lines = term_frame(self.sid, now, self.sent, cursor, self.sent_cursor, bell)
+        self.sent, self.sent_cursor = now, cursor
+        for line in lines:
+            await self.term.send_line(line)
+
+    async def _ended(self):
+        """The program ended on its own: say so, free the number."""
+        self.closing = True
+        self.v2.forget(self)
+        try:
+            await self.tag("X", "ended")
+        finally:
+            await self._reap()
+
+    # ---- app -> program -------------------------------------------------------
+
+    def _write(self, data):
+        if self.closing or self.master is None:
+            return
+        if len(self.wbuf) + len(data) > 65536:
+            return                       # the program stopped reading: drop the new keys whole
+        self.wbuf += data
+        self._flush()
+
+    def _flush(self):
+        loop = asyncio.get_running_loop()
+        while self.wbuf:
+            try:
+                n = os.write(self.master, self.wbuf)
+            except BlockingIOError:
+                loop.add_writer(self.master, self._flush)
+                return
+            except OSError:
+                self.wbuf = b""
+                break
+            self.wbuf = self.wbuf[n:]
+        with contextlib.suppress(Exception):
+            loop.remove_writer(self.master)
+
+    def keys(self, payload):
+        self._write(term_keys(payload, 32 in self.screen.mode))   # 32: DECCKM
+
+    def resize(self, cols, rows):
+        self.cols = min(max(cols, TERM_COLS[0]), TERM_COLS[1])
+        self.rows = min(max(rows, TERM_ROWS[0]), TERM_ROWS[1])
+        self.screen.resize(self.rows, self.cols)
+        with contextlib.suppress(OSError):
+            self._winsize(self.master)
+        self.redraw()
+
+    def redraw(self):
+        """The app lost track of the screen: draw all of it again."""
+        self.sent = None
+        self.sent_cursor = None
+        self.dirty.set()
+
+    def set_front(self, on):
+        self.front = on
+        if on:
+            self.redraw()
+
+    # ---- ending ---------------------------------------------------------------
+
+    async def _reap(self):
+        loop = asyncio.get_running_loop()
+        if self.master is not None:
+            with contextlib.suppress(Exception):
+                loop.remove_reader(self.master)
+                loop.remove_writer(self.master)
+        if self.proc is not None:
+            for sig, wait in ((signal.SIGHUP, TERM_KILL_WAIT), (signal.SIGKILL, None)):
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(self.proc.pid, sig)
+                try:
+                    await asyncio.wait_for(self.proc.wait(), wait)
+                    break
+                except asyncio.TimeoutError:
+                    continue
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(self.proc.pid, signal.SIGKILL)   # background jobs that outlived the shell
+        if self.master is not None:
+            with contextlib.suppress(OSError):
+                os.close(self.master)
+            self.master = None
+
+    async def shutdown(self):
+        self.closing = True
+        self.dirty.set()
+        me = asyncio.current_task()
+        if self.framer and not self.framer.done() and self.framer is not me:
+            self.framer.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self.framer
+        await self._reap()
+
+
 class V2:
     """Routes a v2 call's lines to its sessions."""
 
@@ -4082,7 +4748,78 @@ class V2:
         self.cmds_optin = False     # the app sent !CMDS: it takes <n>@ lines
         self.no_md = bool(getattr(args, "no_md", False))   # --no-md: do not offer it
         self.closing = set()        # close() tasks still running
+        self.gate = self._terminal_gate()   # None: terminal tabs are not offered
         sweep_chats(self.store, args.state_dir)
+
+    def _terminal_gate(self):
+        cfg, why = load_terminal_config(self.args.state_dir)
+        if why:
+            log(f"terminal tabs are off: {why}")
+        if cfg is None:
+            return None
+        if pyte is None:
+            log("terminal tabs are off: the pyte module is missing (pip install pyte)")
+            return None
+        return PinGate(terminal_path(self.args.state_dir), cfg)
+
+    async def check_pin(self, pin):
+        if self.gate is None:
+            return
+        verdict, left = await asyncio.get_running_loop().run_in_executor(
+            None, self.gate.check, pin)
+        await self.term.send_line(
+            {"ok": b"#PIN ok", "locked": b"#PIN locked"}.get(verdict, f"#PIN bad {left}".encode()))
+
+    async def open_terminal(self, sid, payload):
+        refuse = lambda why: self.term.send_line(f"{sid}X {why}".encode())  # noqa: E731
+        if sid in self.channels:
+            return await refuse("already open")
+        if len(self.channels) >= self.args.max_sessions:
+            return await refuse("too many tabs")
+        if self.gate is None:
+            return await refuse("not available")
+        if not self.gate.ok:
+            return await refuse("pin needed")
+        parts = payload.split(" ", 2)
+        try:
+            cols, rows = int(parts[0]), int(parts[1])
+            path = dict(list_projects(self.args)).get(parts[2])
+        except (ValueError, IndexError):
+            path = None
+        if path is None or not terminal_project_ok(parts[2]):
+            return await refuse("not available")
+        ch = TermChannel(self, sid, parts[2], path,
+                         terminal_command(self.gate.cfg["command"], parts[2], sid),
+                         self.gate.cfg["term"], cols, rows)
+        try:
+            await ch.start()
+        except Exception as e:  # noqa: BLE001
+            reason = (str(e).splitlines() or [type(e).__name__])[0][:60]
+            return await self.term.send_line(
+                transliterate(f"{sid}X could not start: {reason}", "macroman"))
+        self.channels[sid] = ch
+        await ch.begin()
+
+    async def terminal_line(self, ch, tag, payload):
+        """A line for a terminal tab: only these tags mean anything to it."""
+        if tag == "X":
+            if not ch.closing:
+                self.close_later(ch.sid)
+        elif tag in ("O", "Y", "%O"):
+            await self.term.send_line(f"{ch.sid}X already open".encode())
+        elif ch.closing:
+            return
+        elif tag == "%K":
+            ch.keys(payload)
+        elif tag == "%S":
+            try:
+                cols, rows = (int(w) for w in payload.split()[:2])
+            except ValueError:
+                return
+            ch.resize(cols, rows)
+        elif tag == "%F":
+            if payload in ("0", "1"):
+                ch.set_front(payload == "1")
 
     def forget(self, ch):
         if self.channels.get(ch.sid) is ch:
@@ -4135,6 +4872,13 @@ class V2:
     async def session_line(self, sid, rest):
         sp = rest.find(" ")
         tag, payload = (rest, "") if sp < 0 else (rest[:sp], rest[sp + 1:])
+        ch = self.channels.get(sid)
+        if isinstance(ch, TermChannel):
+            return await self.terminal_line(ch, tag, payload)
+        if tag == "%O":
+            return await self.open_terminal(sid, payload)
+        if tag.startswith("%"):
+            return        # a terminal line for a session that is not a terminal
         if tag == "O":
             return await self.open(sid, payload)
         if tag == "Y":
@@ -4183,7 +4927,8 @@ class V2:
     async def run(self):
         try:
             words = "resume ping models agents chat stream" + ("" if self.no_md else " md") + " usage cmds" + (" rules" if getattr(self.args, "allow_rules", False) else "") \
-                + (" changes" if self.args.files != "off" and shutil.which("git") else "")
+                + (" changes" if self.args.files != "off" and shutil.which("git") else "") \
+                + (" term" if self.gate else "")
             await self.term.send_line(f"#OK se30bridge 2 files={self.args.files} {words}".encode(),
                                       counted=False)
             await self.send_models()
@@ -4192,6 +4937,9 @@ class V2:
                 line = await self.term.lines.get()
                 if line is None or line == "!QUIT":
                     break
+                if line.startswith("!PIN "):
+                    await self.check_pin(line[5:])
+                    continue
                 if line == "!AGENTS":
                     self.agents_optin = True
                     continue
@@ -4522,6 +5270,8 @@ def main():
                    help="let the app save permanent allow rules to .claude/settings.local.json")
     p.add_argument("--files", choices=["rw", "ro", "off"], default="rw",
                    help="what the SE/30 may do with project files (tabs only)")
+    p.add_argument("--terminal-setup", action="store_true",
+                   help="set up terminal tabs (the command to run and a PIN), then exit")
     p.add_argument("--demo", action="store_true", help="fake Claude, to test the link")
     p.add_argument("--no-md", action="store_true",
                    help="do not offer the md word, as an older bridge does (for tests)")
@@ -4561,6 +5311,8 @@ def main():
     if args.model and not MODEL_NAME.match(args.model):
         p.error("--model must be one name without spaces")
     args.state_dir = os.path.abspath(os.path.expanduser(args.state_dir))
+    if args.terminal_setup:
+        raise SystemExit(terminal_setup(args.state_dir))
     if args.cwd:
         args.cwd = os.path.abspath(os.path.expanduser(args.cwd))
     args.projects = [os.path.abspath(os.path.expanduser(d)) for d in args.projects or []]

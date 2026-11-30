@@ -9,6 +9,8 @@
 #include "modeldlg.h"
 #include "opendlg.h"
 #include "permdlg.h"
+#include "pindlg.h"
+#include "termkeys.h"
 #include "picker.h"
 #include "prefs.h"
 #include "usage.h"
@@ -19,11 +21,14 @@
 #include <Events.h>
 #include <OSUtils.h>
 #include <TextUtils.h>
+#include <Memory.h>
+#include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 
 #define READ_CHUNK   4096
 #define DRAIN_LIMIT  (16L * 1024)   /* per pass, so the UI stays responsive */
+#define kControlKeyMask 0x1000   /* the Control key in EventRecord.modifiers */
 #define LINK_PROMPT  "link test"
 #define kPortInUseErr (-97)      /* portInUse: another program has the driver open */
 
@@ -40,6 +45,15 @@ static Boolean gLinkSession;    /* this call is a link test, until it ends */
 static Boolean gTabsChanged;     /* redraw the strip at the end of the pass */
 static Boolean gUsageChanged;    /* ... and the status line's context and cost */
 static Boolean gTokensChanged;   /* a resume token changed: save the prefs */
+static Boolean gTermAll;         /* the front terminal needs a full redraw (its size changed) */
+
+/* Terminals need the host's PIN once per call. It is kept here, in RAM, so a
+   redial can send it again; it is never saved. */
+static char gPin[PIN_MAX + 2];
+static Boolean gPinOk;           /* the bridge accepted the PIN on this call */
+static Boolean gPinSent;         /* a PIN went out and its answer is not in yet */
+static Boolean gPinGot;          /* an answer arrived: session_deferred handles it */
+static char gPinAnswer[24];
 
 enum { kAlertNone, kAlertFailed, kAlertNote };
 
@@ -88,14 +102,46 @@ static void copy_text(char *dst, long cap, const char *t, long n)
     dst[n] = 0;
 }
 
+/* A terminal tab has no transcript: its notices go on the last row of its
+   screen, in reverse video. */
+static void term_message(Tab *t, const char *s)
+{
+    window_term_note(t, s);
+}
+
 static void note(Tab *t, const char *s)
 {
-    batch_event(&t->batch, EV_INFO, s, (long)strlen(s));
+    if (t->term)
+        term_message(t, s);
+    else
+        batch_event(&t->batch, EV_INFO, s, (long)strlen(s));
 }
 
 static void error_line(Tab *t, const char *s)
 {
-    batch_marker(&t->batch, RS_ERROR, s);
+    if (t->term)
+        term_message(t, s);
+    else
+        batch_marker(&t->batch, RS_ERROR, s);
+}
+
+/* The grid a terminal tab draws, sized to the window until the bridge says. */
+static Boolean term_grid(Tab *t)
+{
+    short cols, rows;
+    if (t->grid)
+        return true;
+    t->grid = (TermGrid *)malloc(sizeof(TermGrid));
+    if (!t->grid)
+        return false;
+    termgrid_init(t->grid);
+    window_term_size(&cols, &rows);
+    if (!termgrid_resize(t->grid, cols, rows)) {
+        free(t->grid);
+        t->grid = NULL;
+        return false;
+    }
+    return true;
 }
 
 /* GetDateTime reads the Time low-memory global, which GCC mistakes for an
@@ -119,7 +165,7 @@ static void divider(Tab *t)
 static void remember_tabs(void)
 {
     const char *names[MAX_TABS], *tokens[MAX_TABS], *models[MAX_TABS], *efforts[MAX_TABS];
-    char streams[MAX_TABS];
+    char streams[MAX_TABS], kinds[MAX_TABS];
     short i, n = 0;
     for (i = 0; i < tabs_count(); i++) {
         Tab *t = tabs_at(i);
@@ -130,9 +176,10 @@ static void remember_tabs(void)
         models[n] = t->model;
         efforts[n] = t->effort;
         streams[n] = t->stream;
+        kinds[n] = t->term;
         n++;
     }
-    prefs_set_tabs(names, tokens, models, efforts, streams, n);
+    prefs_set_tabs(names, tokens, models, efforts, streams, kinds, n);
     gTokensChanged = false;
 }
 
@@ -154,9 +201,50 @@ static Boolean in_project_list(const char *name)
 }
 
 /* Opens a tab's project on the bridge, or marks it unavailable. */
+static void pin_wanted(void);
+
+/* Opens a terminal tab: it needs the term word, a folder the bridge lists,
+   and a PIN the bridge accepted on this call. */
+static void open_term_tab(Tab *t)
+{
+    char s[128];
+    short cols, rows;
+    t->unavailable = false;
+    if (!gProto.term_cap || !in_project_list(t->project)) {
+        t->unavailable = true;
+        snprintf(s, sizeof(s), gProto.term_cap ? "%s is not available on the host."
+                 : "The host has no terminals set up. See the README.", t->project);
+        if (t->from_picker) {
+            queue_alert(kAlertNote, s);
+            t->refused = true;
+            t->from_picker = false;
+        } else {
+            error_line(t, s);
+        }
+        return;
+    }
+    if (!gPinOk) {
+        t->pin_wait = true;          /* session_deferred asks for the PIN */
+        pin_wanted();
+        return;
+    }
+    window_term_size(&cols, &rows);
+    t->term_cols = cols;
+    t->term_rows = rows;
+    t->front_sent = -1;
+    if (!proto_open_term(&gProto, t->sid, t->project, cols, rows)) {
+        t->unavailable = true;
+        error_line(t, "The terminal could not be opened on the bridge.");
+    }
+}
+
 static void open_tab(Tab *t)
 {
     char s[128];
+    if (t->term) {
+        open_term_tab(t);
+        return;
+    }
     t->unavailable = false;
     t->plan = false;                 /* the bridge says after <n>Y */
     if (t->chat ? !gProto.chat_cap : !in_project_list(t->project)) {
@@ -431,7 +519,12 @@ static void link_event(EventKind k, const char *t, long n)
     short i;
     Tab *tab;
     switch (k) {
+    case EV_PIN:
+        copy_text(gPinAnswer, sizeof(gPinAnswer), t, n);
+        gPinGot = true;
+        break;
     case EV_CONNECTED:
+        gPinOk = gPinSent = gPinGot = false;
         gNoiseSeen = false;
         gSetup.retry_used = false;
         gRedial.active = false;
@@ -444,6 +537,7 @@ static void link_event(EventKind k, const char *t, long n)
         picker_projects_changed();
         break;
     case EV_LOST:
+        gPinOk = gPinSent = false;
         for (i = 0; i < tabs_count(); i++) {
             tab = tabs_at(i);
             error_line(tab, "The connection was lost.");
@@ -454,6 +548,8 @@ static void link_event(EventKind k, const char *t, long n)
         redial_schedule(0);      /* the tabs reopen and resume when it connects */
         break;
     case EV_CLOSED:
+        gPinOk = gPinSent = false;
+        memset(gPin, 0, sizeof(gPin));   /* a hang-up the person chose: the next call asks again */
         for (i = 0; i < tabs_count(); i++)
             tabs_at(i)->running = false;
         filewin_online(0, false);
@@ -525,7 +621,34 @@ static void tab_event(Tab *t, EventKind k, const char *s, long n)
             gTabsChanged = true;
         }
         break;
+    case EV_TERM_SIZE:
+        if (t->grid && termgrid_apply(t->grid, TG_SIZE, s, n) && t == tabs_front())
+            gTermAll = true;
+        break;
+    case EV_TERM_ROW:
+        if (t->grid)
+            termgrid_apply(t->grid, TG_ROW, s, n);
+        break;
+    case EV_TERM_SCROLL:
+        if (t->grid)
+            termgrid_apply(t->grid, TG_SCROLL, s, n);
+        break;
+    case EV_TERM_CURSOR:
+        if (t->grid)
+            termgrid_apply(t->grid, TG_CURSOR, s, n);
+        break;
+    case EV_TERM_BELL:
+        if (t->grid)
+            termgrid_apply(t->grid, TG_BELL, s, n);
+        break;
     case EV_OPENED:
+        if (t->term) {
+            t->opened_once = true;
+            t->from_picker = false;
+            t->unavailable = false;
+            t->front_sent = -1;      /* term_pump says whether it is in front */
+            break;
+        }
         if (!t->chat)
             log_new_session(&t->log, t->project, (short)(tabs_index(t) + 1));
         /* A tab that asked to resume waits for the Y line to say what it got. */
@@ -603,6 +726,8 @@ static void tab_event(Tab *t, EventKind k, const char *s, long n)
         break;
     }
     case EV_READY:
+        if (t->term)
+            break;
         if (t->reopened) {           /* the first > after opening */
             t->reopened = false;
             filewin_online(t->sid, true);
@@ -631,6 +756,11 @@ static void tab_event(Tab *t, EventKind k, const char *s, long n)
         t->running = false;
         gTabsChanged = true;
         filewin_online(t->sid, false);
+        if (t->term) {
+            snprintf(msg, sizeof(msg), "The program ended (%.*s). Cmd-W closes the tab.", (int)n, s);
+            error_line(t, msg);
+            break;
+        }
         snprintf(msg, sizeof(msg), "The bridge ended this conversation: %.*s", (int)n, s);
         error_line(t, msg);
         break;
@@ -702,7 +832,9 @@ static void front_status(Tab *t, char *s, short max)
     long quiet;
     switch (proto_sess_state(&gProto, t->sid)) {
     case SS_NONE:
-        if (t->unavailable)
+        if (t->pin_wait)
+            snprintf(s, max, "Waiting for the PIN\xC9");
+        else if (t->unavailable)
             snprintf(s, max, "%s is not available. Cmd-W closes the tab.", t->project);
         else
             snprintf(s, max, "%s is not open.", t->project);
@@ -711,6 +843,11 @@ static void front_status(Tab *t, char *s, short max)
         snprintf(s, max, "Opening %s\xC9", t->project);
         break;
     case SS_READY:
+        if (t->term) {
+            snprintf(s, max, "Terminal in %s. Keys go to the program; Cmd-period sends Ctrl-C.",
+                     t->project);
+            break;
+        }
         snprintf(s, max, "%s: connected at %s%s. Type a prompt and press Return.",
                  t->project, serial_speed_name(serial_open_speed(gPrefs.speed)), serial_route_name());
         break;
@@ -814,7 +951,7 @@ static void update_status(void)
 Boolean session_model_available(void)
 {
     Tab *t = tabs_front();
-    return t && gProto.state == ST_ONLINE && gProto.models_cap && gProto.nmodels > 0
+    return t && !t->term && gProto.state == ST_ONLINE && gProto.models_cap && gProto.nmodels > 0
         && proto_sess_state(&gProto, t->sid) != SS_NONE
         && proto_sess_state(&gProto, t->sid) != SS_CLOSING;
 }
@@ -849,7 +986,7 @@ void session_model_dialog(void)
 Boolean session_stream_available(void)
 {
     Tab *t = tabs_front();
-    if (!t)
+    if (!t || t->term)
         return false;
     if (gProto.state != ST_ONLINE)
         return gProto.state == ST_IDLE;
@@ -873,7 +1010,7 @@ Boolean session_stream_on(void)
 Boolean session_plan_available(void)
 {
     Tab *t = tabs_front();
-    return t && !t->chat && gProto.state == ST_ONLINE && gProto.cmds_cap
+    return t && !t->chat && !t->term && gProto.state == ST_ONLINE && gProto.cmds_cap
         && proto_sess_state(&gProto, t->sid) != SS_NONE
         && proto_sess_state(&gProto, t->sid) != SS_CLOSING;
 }
@@ -881,7 +1018,7 @@ Boolean session_plan_available(void)
 Boolean session_changes_available(void)
 {
     Tab *t = tabs_front();
-    return t && !t->chat && gProto.state == ST_ONLINE && gProto.changes_cap
+    return t && !t->chat && !t->term && gProto.state == ST_ONLINE && gProto.changes_cap
         && proto_files_mode(&gProto) != FILES_OFF && session_tab_ready(t);
 }
 
@@ -934,20 +1071,26 @@ void session_init(void)
        them. */
     for (i = 0; i < gPrefs.ntabs; i++) {
         copy_text(name, sizeof(name), (const char *)gPrefs.tabs[i] + 1, gPrefs.tabs[i][0]);
-        if (!name[0] || strcmp(name, CHAT_WIRE_NAME) == 0 || tabs_by_project(name))
+        if (!name[0] || strcmp(name, CHAT_WIRE_NAME) == 0
+                || (gPrefs.kinds[i] ? tabs_terminal_by_project(name) : tabs_by_project(name)))
             continue;
         t = tabs_add(name, (short)(i + 1));
         if (!t)
             continue;
+        t->term = gPrefs.kinds[i] != 0;
         copy_text(t->token, sizeof(t->token), gPrefs.tokens[i], (long)strlen(gPrefs.tokens[i]));
         copy_text(t->model, sizeof(t->model), gPrefs.models[i], (long)strlen(gPrefs.models[i]));
         copy_text(t->effort, sizeof(t->effort), gPrefs.efforts[i], (long)strlen(gPrefs.efforts[i]));
         t->stream = gPrefs.streams[i] != 0;
-        if (!window_tab_init(t)) {
+        if (!window_tab_init(t) || (t->term && !term_grid(t))) {
+            window_tab_free(t);
             tabs_remove(t);
             continue;
         }
-        log_new_session(&t->log, t->project, (short)(tabs_index(t) + 1));
+        if (t->term)
+            t->log.discard = true;
+        else
+            log_new_session(&t->log, t->project, (short)(tabs_index(t) + 1));
         tabs_set_front(t);
     }
     if (tabs_count() > 0)
@@ -1085,6 +1228,43 @@ static void report_log_trouble(Tab *t)
         window_append(t);
 }
 
+/* Terminal tabs after the received bytes were fed: say which one is in front,
+   follow the window's size, ask for a redraw after a damaged line, and draw
+   the front one's changed rows. */
+static void term_pump(void)
+{
+    short i, cols, rows;
+    Tab *t, *front = tabs_front();
+    window_term_size(&cols, &rows);
+    for (i = 0; i < tabs_count(); i++) {
+        signed char want;
+        t = tabs_at(i);
+        if (!t->term || !t->grid)
+            continue;
+        if (proto_sess_state(&gProto, t->sid) == SS_READY) {
+            want = t == front;
+            if (t->front_sent != want && proto_term_front(&gProto, t->sid, want))
+                t->front_sent = want;
+            if ((t->term_cols != cols || t->term_rows != rows)
+                    && proto_term_size(&gProto, t->sid, cols, rows)) {
+                t->term_cols = cols;
+                t->term_rows = rows;
+            }
+            if (termgrid_take_damage(t->grid) && want && t->grid->cols > 0
+                    && proto_term_front(&gProto, t->sid, 1))
+                t->front_sent = 1;
+        }
+        if (termgrid_take_bell(t->grid))
+            SysBeep(1);
+        if (t == front) {
+            if (gTermAll)
+                termgrid_dirty_all(t->grid);
+            window_term_draw(t, gTermAll);
+        }
+    }
+    gTermAll = false;
+}
+
 void session_pump(void)
 {
     static char buf[READ_CHUNK];
@@ -1150,6 +1330,7 @@ void session_pump(void)
             report_log_trouble(t);
         }
     }
+    term_pump();
     proto_drawn(&gProto);              /* everything received is drawn now */
     if (gTokensChanged)
         remember_tabs();               /* outside the core's callback: it writes the prefs */
@@ -1200,12 +1381,114 @@ static void drop_refused_tabs(void)
     }
 }
 
+static Boolean gPinWanted;       /* a terminal waits for the PIN to be accepted */
+
+static void pin_wanted(void)
+{
+    gPinWanted = true;
+}
+
+static void note_alert(const char *s)
+{
+    Str255 msg;
+    short n = (short)strlen(s);
+    if (n > 250)
+        n = 250;
+    msg[0] = (unsigned char)n;
+    memcpy(msg + 1, s, n);
+    ParamText(msg, "\p", "\p", "\p");
+    Alert(kNoteAlert, NULL);
+}
+
+/* A terminal that was waiting for the PIN will not open: a tab made by New
+   Terminal goes away, a remembered one stays with the reason on its screen. */
+static void pin_fail_tabs(const char *why)
+{
+    short i;
+    for (i = 0; i < tabs_count(); i++) {
+        Tab *t = tabs_at(i);
+        if (!t->pin_wait)
+            continue;
+        t->pin_wait = false;
+        t->unavailable = true;
+        if (t->from_picker) {
+            t->refused = true;
+            t->from_picker = false;
+        } else {
+            error_line(t, why);
+        }
+    }
+    gPinWanted = false;
+}
+
+/* The PIN's answer, or the need to ask for it. Runs outside the core's
+   callbacks: it shows dialogs. */
+static void pin_step(void)
+{
+    short i;
+    if (gPinGot) {
+        gPinGot = false;
+        gPinSent = false;
+        if (strcmp(gPinAnswer, "ok") == 0) {
+            gPinOk = true;
+            gPinWanted = false;
+            for (i = 0; i < tabs_count(); i++) {
+                Tab *t = tabs_at(i);
+                if (t->pin_wait) {
+                    t->pin_wait = false;
+                    open_term_tab(t);
+                }
+            }
+            return;
+        }
+        memset(gPin, 0, sizeof(gPin));
+        if (strncmp(gPinAnswer, "bad ", 4) == 0 && gPinAnswer[4] > '0' && gPinAnswer[4] <= '9') {
+            char s[96];
+            snprintf(s, sizeof(s), "That PIN is not right. %c %s left on this call.", gPinAnswer[4],
+                     gPinAnswer[4] == '1' ? "try" : "tries");
+            note_alert(s);
+            return;                  /* gPinWanted is still set: ask again */
+        }
+        if (strncmp(gPinAnswer, "bad", 3) == 0) {
+            note_alert("Too many wrong PINs on this call. Disconnect and dial again to try once more.");
+            pin_fail_tabs("Too many wrong PINs. Disconnect and dial again.");
+        } else {
+            note_alert("Terminals are locked on the host after too many wrong PINs. "
+                       "Run bridge.py --terminal-setup there to unlock them.");
+            pin_fail_tabs("Terminals are locked on the host.");
+        }
+        return;
+    }
+    if (!gPinWanted || gPinSent || gProto.state != ST_ONLINE)
+        return;
+    for (i = 0; i < tabs_count() && !tabs_at(i)->pin_wait; i++)
+        ;
+    if (i == tabs_count()) {
+        gPinWanted = false;
+        return;
+    }
+    if (!gPin[0] && !pindlg_run(gPin)) {
+        memset(gPin, 0, sizeof(gPin));
+        pin_fail_tabs("No PIN was entered. Reconnect to try again.");
+        return;
+    }
+    if (gProto.state != ST_ONLINE)
+        return;                      /* the link went away behind the dialog */
+    if (proto_send_pin(&gProto, gPin)) {
+        gPinSent = true;
+    } else {
+        memset(gPin, 0, sizeof(gPin));
+        note_alert("A PIN has no spaces and is at most 16 characters.");
+    }
+}
+
 void session_deferred(void)
 {
     short r;
     Str255 msg;
     Tab *front;
 
+    pin_step();
     drop_refused_tabs();
     front = tabs_front();
     if (front && front->want_perm) {
@@ -1287,7 +1570,9 @@ Boolean session_send_input(void)
 void session_stop(void)
 {
     Tab *t = tabs_front();
-    if (t)
+    if (t && t->term)
+        proto_term_keys(&gProto, t->sid, "03");      /* Ctrl-C */
+    else if (t)
         proto_stop(&gProto, t->sid);
 }
 
@@ -1338,6 +1623,7 @@ static void start_tab(const char *label, Boolean chat)
         return;
     }
     t->chat = chat;
+    t->stream = true;                /* Stream Answers is on by default */
     t->log.discard = chat;
     if (!window_tab_init(t)) {
         tabs_remove(t);
@@ -1352,6 +1638,109 @@ static void start_tab(const char *label, Boolean chat)
     session_select_tab(t);
     remember_tabs();
     window_draw_tabs();
+}
+
+/* Makes a terminal tab in a project's folder and opens it (after the PIN). */
+static void start_terminal(const char *project)
+{
+    short sid = free_sid();
+    Tab *t = sid ? tabs_add(project, sid) : NULL;
+    if (!t) {
+        SysBeep(1);
+        return;
+    }
+    t->term = true;
+    t->log.discard = true;
+    if (!window_tab_init(t) || !term_grid(t)) {
+        window_tab_free(t);
+        tabs_remove(t);
+        ParamText("\pThere is not enough memory for another tab.", "\p", "\p", "\p");
+        Alert(kNoteAlert, NULL);
+        return;
+    }
+    t->from_picker = true;
+    open_tab(t);
+    session_select_tab(t);
+    remember_tabs();
+    window_draw_tabs();
+}
+
+Boolean session_terminal_available(void)
+{
+    return gProto.state == ST_ONLINE && gProto.term_cap && tabs_count() < MAX_TABS;
+}
+
+void session_new_terminal(void)
+{
+    char name[64];
+    PickResult r;
+    if (!session_terminal_available())
+        return;
+    r = picker_run(name, sizeof(name), false, true);
+    if (r != PICK_PROJECT || !session_terminal_available())
+        return;
+    if (tabs_terminal_by_project(name)) {
+        session_select_tab(tabs_terminal_by_project(name));
+        return;
+    }
+    start_terminal(name);
+}
+
+Boolean session_term_active(void)
+{
+    Tab *t = tabs_front();
+    return t && t->term;
+}
+
+void session_term_key(const EventRecord *ev)
+{
+    Tab *t = tabs_front();
+    char keys[TK_LINE_MAX + 1];
+    int ch = (int)(ev->message & charCodeMask);
+    int code = (int)((ev->message & keyCodeMask) >> 8);
+    if (!t || !t->term || t->unavailable)
+        return;
+    if (termkeys_key(ch, code, (ev->modifiers & kControlKeyMask) != 0, keys, sizeof(keys)) > 0)
+        proto_term_keys(&gProto, t->sid, keys);
+}
+
+#define PASTE_MAX 4000L
+
+void session_term_paste(void)
+{
+    Tab *t = tabs_front();
+    Handle h;
+    long off, len;
+    char keys[TK_LINE_MAX + 1];
+    const char *p;
+    if (!t || !t->term || t->unavailable || proto_sess_state(&gProto, t->sid) != SS_READY) {
+        SysBeep(1);
+        return;
+    }
+    h = NewHandle(0);
+    if (!h)
+        return;
+    len = GetScrap(h, 'TEXT', &off);
+    if (len > PASTE_MAX) {
+        window_set_status("That is too much text to paste into a terminal.");
+        SysBeep(1);
+        len = 0;
+    }
+    if (len > 0) {
+        HLock(h);
+        p = *h;
+        while (len > 0) {
+            long used = termkeys_paste(p, len, keys, sizeof(keys));
+            if (used <= 0)
+                break;
+            if (keys[0])
+                proto_term_keys(&gProto, t->sid, keys);
+            p += used;
+            len -= used;
+        }
+        HUnlock(h);
+    }
+    DisposeHandle(h);
 }
 
 Boolean session_chat_available(void)
@@ -1380,7 +1769,7 @@ void session_new_tab(void)
     Tab *t;
     if (gProto.state != ST_ONLINE || tabs_count() >= MAX_TABS)
         return;
-    r = picker_run(name, sizeof(name), gProto.chat_cap != 0);
+    r = picker_run(name, sizeof(name), gProto.chat_cap != 0, false);
     if (r == PICK_NONE || gProto.state != ST_ONLINE || tabs_count() >= MAX_TABS)
         return;                  /* cancelled, or the link went away while choosing */
     if (r == PICK_CHAT) {
@@ -1418,10 +1807,14 @@ Boolean session_close_tab(Tab *t)
     short n;
     if (!t)
         return false;
-    if (session_tab_busy(t)) {
-        n = (short)strlen(t->project);
+    if (session_tab_busy(t) || (t->term && proto_sess_state(&gProto, t->sid) == SS_READY)) {
+        char what[200];
+        /* Closing a terminal hangs up its program: an editor loses what is unsaved. */
+        snprintf(what, sizeof(what), t->term ? "The program in the terminal for \"%s\" is still running"
+                 : "Claude is still working in \"%s\"", t->project);
+        n = (short)strlen(what);
         name[0] = (unsigned char)n;
-        memcpy(name + 1, t->project, n);
+        memcpy(name + 1, what, n);
         ParamText(name, "\p", "\p", "\p");
         if (CautionAlert(kCloseBusyAlert, NULL) != 1)
             return false;

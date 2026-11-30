@@ -78,6 +78,15 @@ typedef enum {
                         "<used> <window> <cost>" (usage.h parses it) */
     EV_MODE,         /* a session's plan mode, confirmed by the bridge: text is
                         "plan" or "default" */
+    /* Terminal tabs (termgrid.h); the text is the line's payload. These stay
+       below EV_LIST_BEGIN: the shell sends every event from there on to the
+       file windows. */
+    EV_TERM_SIZE,    /* %S "<cols> <rows>" */
+    EV_TERM_ROW,     /* %R "<row> <spans> <text>" */
+    EV_TERM_SCROLL,  /* %U "<top> <bottom> <count>" */
+    EV_TERM_CURSOR,  /* %C "<row> <col> <shown>" */
+    EV_TERM_BELL,    /* %G */
+    EV_PIN,          /* id 0: the answer to !PIN: "ok", "bad <n>" or "locked" */
     /* Files (files.h). During these, proto_xfer() names the transfer. */
     EV_LIST_BEGIN,   /* text is the folder's path */
     EV_LIST_ENTRY,   /* text is "d|f <size> <name>": see files_parse_entry */
@@ -109,6 +118,7 @@ typedef struct {
     int stopped;                 /* !STOP sent during this turn */
     int closing_turn;            /* disconnecting: waiting for this turn to end */
     unsigned long close_by;      /* SS_CLOSING: give up waiting at this tick */
+    int term;                    /* opened as a terminal (%O): no turns, % tags */
     int rx;                      /* transfer whose piece is arriving, or -1 */
     int listing;                 /* a listing was asked for */
     unsigned long list_by;       /* ... and should have ended by this tick */
@@ -170,6 +180,7 @@ struct Proto {
     int usage_cap;               /* the bridge sends $ lines to an app that sent !USAGE */
     int rules_cap;               /* the bridge sends Q+ to an app that sent !RULES and takes r answers */
     int changes_cap;             /* the bridge serves :changes and :diff/<path> as read-only files */
+    int term_cap;                /* the bridge runs terminal tabs (PROTOCOL.md, Terminals) */
     int cmds_cap;                /* the bridge takes <n>@ plan|default and sends @ to an app that sent !CMDS */
 
     /* The models a session may pick, from the handshake's M lines. */
@@ -260,6 +271,23 @@ int proto_stream_cap(const Proto *p);
    and cost). The core asks for it by itself after the handshake. */
 int proto_usage_cap(const Proto *p);
 int proto_cmds_cap(const Proto *p);
+/* The bridge can run terminal tabs (PROTOCOL.md, Terminals). */
+int proto_term_cap(const Proto *p);
+/* Sends the PIN (no spaces, 4 to 16 characters). The answer is EV_PIN on id 0.
+   Returns 0 when it was not sent (not online, no term capability, bad PIN). */
+int proto_send_pin(Proto *p, const char *pin);
+/* Opens session sid as a terminal in a listed project at this size. The first
+   EV_OPENED, EV_TERM_SIZE and the rows follow; or EV_OPEN_FAILED ("pin needed"
+   among the reasons). Returns 0 when it was not sent. */
+int proto_open_term(Proto *p, int sid, const char *project, int cols, int rows);
+/* True when session sid is a terminal. */
+int proto_is_term(const Proto *p, int sid);
+/* Terminal sessions only: the keys payload from termkeys.h, a new size, and
+   whether the tab is in front (an arrival in front asks for a full redraw).
+   Each returns 0 when it was not sent. */
+int proto_term_keys(Proto *p, int sid, const char *keys);
+int proto_term_size(Proto *p, int sid, int cols, int rows);
+int proto_term_front(Proto *p, int sid, int front);
 int proto_rules_cap(const Proto *p);
 int proto_changes_cap(const Proto *p);
 /* The bridge's proposed rule for the session's open request, or NULL. */

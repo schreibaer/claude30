@@ -16,6 +16,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install pyte            # the end-to-end terminal test needs the bridge's pyte
       - run: cmake -S client/tests -B build-host
       - run: cmake --build build-host
       - run: ctest --test-dir build-host --output-on-failure

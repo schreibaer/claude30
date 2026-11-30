@@ -10,6 +10,8 @@
 #include "protocol.h"
 #include "files.h"
 #include "permsum.h"
+#include "termgrid.h"
+#include "termkeys.h"
 #include "usage.h"
 #include <signal.h>
 #include <sys/select.h>
@@ -63,6 +65,8 @@ typedef struct {
 
 static Run S;
 static Proto P;
+static TermGrid TG;        /* the screen of the terminal test */
+static char pin_answer[24];
 
 static unsigned long ticks(void)
 {
@@ -117,6 +121,21 @@ static void on_event(void *ctx, int sid, EventKind k, const char *t, long n)
         S.link[k]++;
     r->counts[k]++;
     switch (k) {
+    case EV_PIN:
+        copy_text(pin_answer, sizeof(pin_answer), t, n);
+        break;
+    case EV_TERM_SIZE:
+        termgrid_apply(&TG, TG_SIZE, t, n);
+        break;
+    case EV_TERM_ROW:
+        termgrid_apply(&TG, TG_ROW, t, n);
+        break;
+    case EV_TERM_SCROLL:
+        termgrid_apply(&TG, TG_SCROLL, t, n);
+        break;
+    case EV_TERM_CURSOR:
+        termgrid_apply(&TG, TG_CURSOR, t, n);
+        break;
     case EV_TEXT:
         r->texts++;
         r->prose_bytes += n;
@@ -866,6 +885,101 @@ static void test_model_and_effort(void)
     finish_with_disconnect();
 }
 
+
+/* ---- a terminal tab against the real bridge ----------------------------- */
+
+static int pin_in(void) { return pin_answer[0] != 0; }
+static int open_refused(void) { return S.s[1].counts[EV_OPEN_FAILED] >= 1; }
+static int closed_1(void) { return S.s[1].counts[EV_SESSION_CLOSED] >= 1; }
+static int term_ready(void) { return proto_sess_state(&P, 1) == SS_READY; }
+
+/* True when a row of the grid starts with text. */
+static int grid_row_has(const char *text)
+{
+    int y;
+    long n = (long)strlen(text);
+    for (y = 0; y < TG.rows; y++)
+        if (n <= TG.cols && memcmp(termgrid_text(&TG, y), text, n) == 0)
+            return 1;
+    return 0;
+}
+static int hello_twice(void)
+{
+    int y, c = 0;
+    for (y = 0; y < TG.rows; y++)
+        if (memcmp(termgrid_text(&TG, y), "hello", 5) == 0)
+            c++;
+    return c >= 2;
+}
+static int grid_90(void) { return TG.cols == 90 && TG.rows == 30; }
+
+static void test_terminal_tab(void)
+{
+    char cmd[512];
+    if (system("python3 -c 'import pyte' 2>/dev/null") != 0) {
+        fprintf(stderr, "test_terminal_tab skipped: python3 has no pyte module (pip install pyte)\n");
+        return;
+    }
+    snprintf(cmd, sizeof(cmd),
+             "python3 -c \"import sys; sys.path.insert(0, '%s'); import bridge; "
+             "bridge.write_terminal_config('%s', 'cat', '1234')\" >/dev/null",
+             BRIDGE_DIR, state_dir);
+    CHECK_EQ_LONG(system(cmd), 0);
+    termgrid_init(&TG);
+    start(demo_argv);
+    proto_connect(&P, "ATDTbridge", ticks());
+    CHECK(run(is_online, 20));
+    CHECK(proto_term_cap(&P));
+
+    /* no PIN yet: refused */
+    CHECK(proto_open_term(&P, 1, "alpha", 80, 24));
+    CHECK(run(open_refused, 10));
+    CHECK_EQ_LONG(proto_sess_state(&P, 1), SS_NONE);
+
+    /* a wrong PIN, then the right one */
+    pin_answer[0] = 0;
+    CHECK(proto_send_pin(&P, "0000"));
+    CHECK(run(pin_in, 10));
+    CHECK(strcmp(pin_answer, "bad 2") == 0);
+    pin_answer[0] = 0;
+    CHECK(proto_send_pin(&P, "1234"));
+    CHECK(run(pin_in, 10));
+    CHECK(strcmp(pin_answer, "ok") == 0);
+
+    CHECK(proto_open_term(&P, 1, "alpha", 80, 24));
+    CHECK(run(term_ready, 10));
+    CHECK_EQ_LONG(S.s[1].counts[EV_OPENED], 1);
+    run(never, 1);
+    CHECK_EQ_LONG(TG.cols, 80);
+    CHECK_EQ_LONG(TG.rows, 24);
+
+    /* type "hello" and Return: the tty echoes it and cat prints it again */
+    CHECK(proto_term_keys(&P, 1, "68656c6c6f0d"));
+    CHECK(run(hello_twice, 10));
+    CHECK(!grid_row_has("bye"));
+
+    /* the window got bigger */
+    CHECK(proto_term_size(&P, 1, 90, 30));
+    CHECK(run(grid_90, 10));
+    CHECK(proto_term_front(&P, 1, 0));
+    CHECK(proto_term_front(&P, 1, 1));
+    run(never, 1);
+    CHECK(hello_twice());
+    CHECK_EQ_LONG(P.dropped, 0);
+    CHECK_EQ_LONG(TG.damaged, 0);
+
+    CHECK(proto_close(&P, 1));
+    CHECK(run(closed_1, 10));
+    CHECK_EQ_LONG(proto_sess_state(&P, 1), SS_NONE);
+    termgrid_free(&TG);
+    finish_with_disconnect();
+    {
+        char path[64];
+        snprintf(path, sizeof(path), "%s/terminal.json", state_dir);
+        unlink(path);
+    }
+}
+
 int main(void)
 {
     signal(SIGPIPE, SIG_IGN);
@@ -882,6 +996,7 @@ int main(void)
     test_stress_cases();
     test_disconnect_mid_turn();
     test_files_end_to_end();
+    test_terminal_tab();
     remove_projects();
     proto_free(&P);
     CHECK_DONE();

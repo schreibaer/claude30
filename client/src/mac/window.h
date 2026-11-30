@@ -35,6 +35,13 @@ void window_activate(Boolean active);
 /* Draws an update for any of the app's windows; false if it is not ours. */
 Boolean app_update(WindowPtr w);
 
+/* Terminal tabs (termview.h): the columns and rows that fit in the window
+   now; drawing the front terminal tab's changed rows (nothing for other
+   tabs); and a notice on its first row. */
+void window_term_size(short *cols, short *rows);
+void window_term_draw(Tab *t, Boolean all);
+void window_term_note(Tab *t, const char *text);
+
 /* Creates a tab's transcript and input records. False if memory ran out. */
 Boolean window_tab_init(Tab *t);
 void window_tab_free(Tab *t);

@@ -9,6 +9,7 @@
 #define MODEM_H
 
 #include <MacTypes.h>
+#include <Events.h>
 #include "protocol.h"
 #include "tabs.h"
 
@@ -86,6 +87,16 @@ void session_plan_toggle(void);
 void session_new_tab(void);
 /* New Chat: a tab with no project (needs the bridge's chat word). */
 void session_new_chat(void);
+/* New Terminal: picks a project folder and opens a terminal tab there. It
+   asks for the PIN first when the bridge has not accepted one on this call. */
+void session_new_terminal(void);
+/* The bridge runs terminals, the link is up and a tab is free. */
+Boolean session_terminal_available(void);
+/* The front tab is a terminal: main.c sends its keys (not Cmd keys) to
+   session_term_key and Paste to session_term_paste. */
+Boolean session_term_active(void);
+void session_term_key(const EventRecord *ev);
+void session_term_paste(void);
 /* The bridge offers chats, the link is up and a tab is free. */
 Boolean session_chat_available(void);
 /* Quit: ends every chat on the bridge, which deletes it there; the tabs stay

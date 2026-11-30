@@ -1,6 +1,8 @@
 #include "protocol.h"
 #include "files.h"
 #include "prompt.h"
+#include "termkeys.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -108,6 +110,7 @@ static void reset_link(Proto *p)
     p->md_cap = 0;
     p->usage_cap = 0;
     p->cmds_cap = 0;
+    p->term_cap = 0;
     p->rules_cap = 0;
     p->changes_cap = 0;
     p->nmodels = 0;
@@ -339,6 +342,7 @@ static void read_ok(Proto *p, const char *line, long n)
     p->md_cap = 0;
     p->usage_cap = 0;
     p->cmds_cap = 0;
+    p->term_cap = 0;
     p->rules_cap = 0;
     p->changes_cap = 0;
     while (i < n) {
@@ -370,6 +374,8 @@ static void read_ok(Proto *p, const char *line, long n)
             p->usage_cap = 1;
         else if (equals(line + w, i - w, "cmds"))
             p->cmds_cap = 1;
+        else if (equals(line + w, i - w, "term"))
+            p->term_cap = 1;
         else if (equals(line + w, i - w, "rules"))
             p->rules_cap = 1;
         else if (equals(line + w, i - w, "changes"))
@@ -463,6 +469,10 @@ static int link_line(Proto *p, const char *line, long n)
     }
     if (starts(line, n, "I ")) {
         emit(p, 0, EV_INFO, line + 2, n - 2);
+        return 1;
+    }
+    if (starts(line, n, "#PIN ") && p->term_cap) {
+        emit(p, 0, EV_PIN, line + 5, n - 5);
         return 1;
     }
     if (equals(line, n, "#PONG")) {
@@ -600,6 +610,7 @@ static void session_x(Proto *p, int sid, const char *pay, long plen)
     if (was == SS_OPENING) {
         reset_turn(s);
         s->state = SS_NONE;
+        s->term = 0;
         emit(p, sid, EV_OPEN_FAILED, pay, plen);
         return;
     }
@@ -607,8 +618,40 @@ static void session_x(Proto *p, int sid, const char *pay, long plen)
     files_fail(p, sid, "The tab was closed.");
     s->closing_turn = 0;
     s->state = SS_NONE;
+    s->term = 0;
     emit(p, sid, EV_SESSION_CLOSED, pay, plen);
     maybe_quit(p);
+}
+
+/* A terminal session's lines: its own % tags, O, X, and nothing else. */
+static void term_line(Proto *p, int sid, const char *line, long tlen,
+                      const char *pay, long plen)
+{
+    Session *s = &p->sess[sid];
+#define TAG(x) (tlen == (long)sizeof(x) - 1 && memcmp(line, x, tlen) == 0)
+    if (TAG("O")) {
+        if (s->state == SS_OPENING) {
+            emit(p, sid, EV_OPENED, pay, plen);
+            set_sess(p, sid, SS_READY);
+            emit(p, sid, EV_READY, "", 0);
+        }
+    } else if (TAG("X")) {
+        if (!(s->state == SS_OPENING && equals(pay, plen, "closed")))
+            session_x(p, sid, pay, plen);
+    } else if (s->state == SS_OPENING) {
+        return;                  /* nothing but O or X before the open */
+    } else if (TAG("%S")) {
+        emit(p, sid, EV_TERM_SIZE, pay, plen);
+    } else if (TAG("%R")) {
+        emit(p, sid, EV_TERM_ROW, pay, plen);
+    } else if (TAG("%U")) {
+        emit(p, sid, EV_TERM_SCROLL, pay, plen);
+    } else if (TAG("%C")) {
+        emit(p, sid, EV_TERM_CURSOR, pay, plen);
+    } else if (TAG("%G")) {
+        emit(p, sid, EV_TERM_BELL, "", 0);
+    }
+#undef TAG
 }
 
 static void session_line(Proto *p, int sid, const char *line, long n)
@@ -628,6 +671,13 @@ static void session_line(Proto *p, int sid, const char *line, long n)
         pay = line + tlen + 1;
         plen = n - tlen - 1;
     }
+
+    if (s->term) {
+        term_line(p, sid, line, tlen, pay, plen);
+        return;
+    }
+    if (tlen > 0 && line[0] == '%')
+        return;                  /* a terminal tag for a session that is not one */
 
 #define TAG(x) (tlen == (long)sizeof(x) - 1 && memcmp(line, x, tlen) == 0)
     if (TAG(">")) {
@@ -974,7 +1024,88 @@ int proto_open_resume(Proto *p, int sid, const char *project, const char *token)
     send_sess(p, sid, buf);
     reset_turn(&p->sess[sid]);
     p->sess[sid].closing_turn = 0;
+    p->sess[sid].term = 0;
     set_sess(p, sid, SS_OPENING);
+    return 1;
+}
+
+int proto_term_cap(const Proto *p)
+{
+    return p->term_cap;
+}
+
+int proto_send_pin(Proto *p, const char *pin)
+{
+    char buf[40];
+    long k = pin ? (long)strlen(pin) : 0, i;
+    if (p->state != ST_ONLINE || !p->term_cap || k < 1 || k > 16)
+        return 0;
+    for (i = 0; i < k; i++)
+        if (pin[i] <= ' ' || pin[i] == 0x7F)
+            return 0;
+    memcpy(buf, "!PIN ", 5);
+    memcpy(buf + 5, pin, k);
+    buf[5 + k] = '\r';
+    buf[6 + k] = 0;
+    sends(p, buf);
+    return 1;
+}
+
+int proto_open_term(Proto *p, int sid, const char *project, int cols, int rows)
+{
+    char buf[140];
+    long k = (long)strlen(project);
+    if (p->state != ST_ONLINE || !p->term_cap || sid < 1 || sid > MAX_SESS
+        || p->sess[sid].state != SS_NONE || k < 1 || k > 100)
+        return 0;
+    sprintf(buf, "%%O %d %d ", cols, rows);
+    strcat(buf, project);
+    send_sess(p, sid, buf);
+    reset_turn(&p->sess[sid]);
+    p->sess[sid].closing_turn = 0;
+    p->sess[sid].term = 1;
+    set_sess(p, sid, SS_OPENING);
+    return 1;
+}
+
+int proto_is_term(const Proto *p, int sid)
+{
+    return sid >= 1 && sid <= MAX_SESS && p->sess[sid].term;
+}
+
+static int term_ready(const Proto *p, int sid)
+{
+    return p->state == ST_ONLINE && sid >= 1 && sid <= MAX_SESS
+        && p->sess[sid].term && p->sess[sid].state == SS_READY;
+}
+
+int proto_term_keys(Proto *p, int sid, const char *keys)
+{
+    char buf[TK_LINE_MAX + 8];
+    long k = keys ? (long)strlen(keys) : 0;
+    if (!term_ready(p, sid) || k < 1 || k > TK_LINE_MAX)
+        return 0;
+    memcpy(buf, "%K ", 3);
+    memcpy(buf + 3, keys, k + 1);
+    send_sess(p, sid, buf);
+    return 1;
+}
+
+int proto_term_size(Proto *p, int sid, int cols, int rows)
+{
+    char buf[40];
+    if (!term_ready(p, sid))
+        return 0;
+    sprintf(buf, "%%S %d %d", cols, rows);
+    send_sess(p, sid, buf);
+    return 1;
+}
+
+int proto_term_front(Proto *p, int sid, int front)
+{
+    if (!term_ready(p, sid))
+        return 0;
+    send_sess(p, sid, front ? "%F 1" : "%F 0");
     return 1;
 }
 

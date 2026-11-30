@@ -316,6 +316,71 @@ A chat is a short-lived conversation:
 
 tty mode and v1 have no chats. Unknown words and tags are ignored by both sides, so version 2 is unchanged.
 
+## Terminals (`term`)
+
+The capability word `term` in `#OK` means the bridge can run a program in a terminal tab and show its screen, and that the host owner has set terminals up (`bridge.py --terminal-setup`, which stores the command to run and a hash of a PIN in the state folder). The word is absent, and `<n>%O` is refused with `<n>X not available`, when there is no setup, the setup file is unusable, or the bridge has no `pyte` module. A client sends `!PIN` and `%` lines only after it saw `term`. Every `%` and `#PIN` line answers something the client asked for, so a client that never asks sees no new line and version 2 is unchanged (see `docs/solutions/architecture-patterns/protocol-v2-new-bridge-lines-need-client-opt-in.md`).
+
+A terminal is a session like a project tab: it takes one of the six numbers, counts against `--max-sessions`, is closed with `<n>X` and ends with the call. It sends no `>`, no `Y` line and takes none of the Claude-only lines (`P`, `A`, `M`, `V`, `@`, `!STOP`, the file lines): the bridge ignores them. Its tags start with `%`, so `<n>%R` is the session digit, `%`, one letter. The program is the command from the setup, run by `/bin/sh -c` in the project's folder with `TERM` from the setup; nothing the client sends picks the command or the folder.
+
+### The PIN
+
+| Line | Meaning |
+|---|---|
+| `!PIN <pin>` (client → bridge) | Prove the caller knows the PIN. Needed once per call before the first `%O`. |
+| `#PIN ok` | The PIN was right. |
+| `#PIN bad <n>` | Wrong. `<n>` is how many tries this call has left; `#PIN bad 0` means this call may not try again (the third wrong PIN, and any try after it, even a right one) and a new call may. |
+| `#PIN locked` | Ten wrong PINs in a row, counted over all calls, locked terminals until the host owner runs `--terminal-setup` again. A right PIN resets the count. |
+
+Project and chat tabs never need the PIN. The PIN crosses the link in clear text: it keeps other callers out, not someone who can read the LAN.
+
+### Lines, client → bridge
+
+| Line | Meaning |
+|---|---|
+| `<n>%O <cols> <rows> <name>` | Open session `<n>` as a terminal in the project `<name>` at that size (columns 20 to 132, rows 5 to 60; larger or smaller is clamped). Refused with `<n>X pin needed`, `already open`, `too many tabs`, `not available` (no setup, a name not in the project list, including `*`, or a folder name with characters other than letters, digits, space and `._+@,=-`, which could reach the shell) or `could not start: ...`. |
+| `<n>%K <keys>` | Keys for the program. `<keys>` is two hex digits per ordinary byte (Mac Roman; the bridge sends bytes of 128 and up on as UTF-8) and `~` plus a letter for a special key: `A` `B` `C` `D` up, down, right, left; `H` home; `E` end; `P` page up; `N` page down; `X` forward delete; `I` insert. The bridge picks the escape sequence the program asked for (cursor-key mode). Unknown letters and malformed text are dropped. Keep a line to 200 bytes. |
+| `<n>%S <cols> <rows>` | Change the size. The program gets SIGWINCH and the bridge redraws. |
+| `<n>%F 1` / `<n>%F 0` | The tab is in front / hidden. A hidden terminal sends nothing. `%F 1` also asks for a full redraw, so a client sends it after damage too. |
+| `<n>X` | Close it. The bridge hangs up the program's process group (SIGHUP, then SIGKILL after 2 seconds) and answers `<n>X closed`. |
+
+### Lines, bridge → client
+
+| Line | Meaning |
+|---|---|
+| `<n>O <name>` | Opened. The first frame follows. |
+| `<n>%S <cols> <rows>` | The size in effect. Sent at the start of every full redraw. |
+| `<n>%R <row> <spans> <text>` | Row `<row>` (from 0) is now this. `<spans>` is `-` or comma-separated `first-last` column ranges (from 0) drawn in reverse video; `<text>` is one Mac Roman byte per column with trailing spaces left off (the client pads with spaces), and is absent for a blank row. `<text>` starts after the single space that follows `<spans>`, so leading spaces are part of it. A payload is at most 200 bytes; a long span list is merged into fewer, wider spans to fit. |
+| `<n>%U <top> <bottom> <count>` | Move rows `top` to `bottom` up by `count` (down when negative) and blank the rows that come in; `%R` lines follow for the rows that are still wrong. |
+| `<n>%C <row> <col> <shown>` | The cursor, `shown` 1 or 0. It ends every frame. |
+| `<n>%G` | The bell. At most one per frame. |
+| `<n>X ended` | The program ended; the last frame came first and the number is free. |
+
+Reverse video is the only attribute: a cell is drawn reverse when it is reverse video or has a background colour, and plain when it has both. Colours, bold and underline are dropped. Wide characters and anything Mac Roman lacks show as `?`, box-drawing characters as `|`, `-` and `+`.
+
+### Frames and flow control
+
+Output goes into a screen the bridge keeps (pyte). Once the program's output has been quiet for 20 ms, or 100 ms after the first change, the bridge sends a frame: the lines that take the client from the screen it last sent to the current one, ending with `%C`. A frame sends nothing for unchanged rows, uses one `%U` when scrolling saves lines, and sends nothing at all when nothing changed. Frames share the one `W`/`!ACK` window with every other session. While a frame waits for `!ACK` the program keeps running and the next frame skips the screens in between, so the client always ends up showing the latest one. A full redraw (first frame, `%S`, `%F 1`) sends every row, blank ones too, after a `%S` line.
+
+```
+C: !PIN ******
+B: #PIN ok
+C: 3%O 84 22 claude30
+B: 3O claude30
+B: 3%S 84 22
+B: 3%R 0 - $ nvim README.md
+B: 3%R 1 - ...
+B: 3%R 21 0-83 README.md                               1,1   All
+B: 3%C 0 2 1
+C: 3%K 6a6a~D
+B: 3%R 3 - ...
+B: 3%C 4 0 1
+C: 3%F 0
+C: 3X
+B: 3X closed
+```
+
+tty mode and v1 have no terminals. Unknown words and tags are ignored by both sides, so version 2 is unchanged.
+
 ## Streaming answers (`stream`)
 
 The capability word `stream` in `#OK` (`#OK se30bridge 2 files=rw resume ping models agents chat stream md usage cmds`) means a session can send Claude's prose while it is being written instead of when the whole message is done. A client that wants it sends `<n>V on`; `<n>V off` turns it off again. Like `<n>M` it is a preset when session `<n>` is not open yet and is applied when it opens; on an open session it takes effect at once, even in the middle of an answer, and affects only that session. A session starts with streaming off. Any other payload is ignored. A client sends `<n>V` only after it saw `stream`; a bridge without the word ignores the line like any unknown tag, so version 2 is unchanged.

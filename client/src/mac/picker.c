@@ -19,6 +19,7 @@ static ListHandle gList;
 static Rect gListRect;
 static Boolean gStale;           /* the bridge sent a new list */
 static Boolean gChatOk;          /* the New Chat button is offered */
+static Boolean gTerm;            /* choosing a folder for a terminal tab */
 
 void picker_projects_changed(void)
 {
@@ -101,7 +102,7 @@ static void fill_list(void)
         const char *name = proto_project(p, i);
         strncpy(buf, name, 63);
         buf[63] = 0;
-        if (tabs_by_project(name))
+        if (gTerm ? tabs_terminal_by_project(name) != NULL : tabs_by_project(name) != NULL)
             strcat(buf, OPEN_MARK);
         else
             avail++;
@@ -112,7 +113,11 @@ static void fill_list(void)
     LSetDrawingMode(true, gList);
     InvalRect(&gListRect);
     set_item_enabled(kPickNewChat, tabs_count() < MAX_TABS);
-    if (n == 0 || avail == 0)
+    if (gTerm && (n == 0 || avail == 0))
+        set_message("No folders without a terminal. Add folders with --projects on the host.");
+    else if (gTerm && tabs_count() < MAX_TABS)
+        set_message("Open a terminal in a project folder:");
+    else if (n == 0 || avail == 0)
         set_message(gChatOk ? "No projects to open. You can start a chat."
                             : "No projects available. Add folders with --projects on the host.");
     else if (tabs_count() >= MAX_TABS)
@@ -255,7 +260,7 @@ static pascal Boolean filter(DialogPtr d, EventRecord *ev, short *item)
     return false;
 }
 
-PickResult picker_run(char *name, short max, Boolean chat_ok)
+PickResult picker_run(char *name, short max, Boolean chat_ok, Boolean term)
 {
     short hit = 0, type, row;
     Handle h;
@@ -288,7 +293,9 @@ PickResult picker_run(char *name, short max, Boolean chat_ok)
     }
     (*gList)->selFlags = lOnlyOne;
     gStale = false;
-    gChatOk = chat_ok;
+    gChatOk = chat_ok && !term;
+    gTerm = term;
+    chat_ok = gChatOk;
     if (!chat_ok) {
         HideDialogItem(gDlg, kPickNewChat);
     }
