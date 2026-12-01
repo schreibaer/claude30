@@ -111,6 +111,8 @@ You need a Pi with a **64-bit OS** (Raspberry Pi OS 64-bit or Ubuntu arm64; Clau
 
 The container uses the Pi's own network, so the bridge sees the WiFi232's real address and `--allow` works as on the Mac. Conversations started on the Mac do not move to the Pi. The image has `tmux`, `neovim` and `pyte`, so terminal tabs work there once you run the terminal setup (see Terminal tabs).
 
+Work and private subscriptions on different machines: run a bridge on each host and give each one a row in Claude30's Settings. **Session > Bridge** then switches between them, each with its own tabs (see "Two bridges" in `client/README.md`).
+
 Update with `docker compose pull && docker compose up -d`. If a new image misbehaves, set `image:` to an earlier `sha-<commit>` tag (listed on the package page) and run `docker compose up -d`. The first time, the package may be private: make it public in its settings on GitHub, or run `docker login ghcr.io` on the Pi with a token that can read packages.
 
 ### Download a CI build of Claude30
