@@ -28,6 +28,13 @@ static const unsigned char kPrefsName[] = "\pClaude30 Prefs";
 #define kOnSystemDiskVol  ((short)0x8000)
 #define kCreateFolderNow  true
 
+/* dial mirrors dials[current]. It stays in the record because versions 1-9
+   (and an older Claude30 reading this file) know only that field. */
+static void sync_dial(void)
+{
+    memcpy(gPrefs.dial, gPrefs.dials[gPrefs.current], gPrefs.dials[gPrefs.current][0] + 1);
+}
+
 static void prefs_defaults(void)
 {
     memset(&gPrefs, 0, sizeof(gPrefs));
@@ -132,7 +139,7 @@ void prefs_load(void)
                 p->kinds[k] = p->kinds[k] != 0;
             }
         }
-        memcpy(gPrefs.dial, gPrefs.dials[gPrefs.current], gPrefs.dials[gPrefs.current][0] + 1);
+        sync_dial();
         if (gPrefs.speed < kSpeed57600 || gPrefs.speed > kSpeed115200)
             gPrefs.speed = kSpeed57600;
         if (gPrefs.port != kPortPrinter)
@@ -319,7 +326,7 @@ void prefs_switch_bridge(short row)
     memcpy(gPrefs.kinds, to->kinds, sizeof(gPrefs.kinds));
     memset(to, 0, sizeof(*to));      /* the live fields hold them now */
     gPrefs.current = row;
-    memcpy(gPrefs.dial, gPrefs.dials[row], gPrefs.dials[row][0] + 1);
+    sync_dial();
     prefs_save();
 }
 
@@ -424,7 +431,7 @@ Boolean prefs_dialog(void)
                 s[0] = BRIDGE_DIAL_MAX;
             memcpy(gPrefs.dials[row], s, s[0] + 1);
         }
-        memcpy(gPrefs.dial, gPrefs.dials[gPrefs.current], gPrefs.dials[gPrefs.current][0] + 1);
+        sync_dial();
         gPrefs.port = port;
         gPrefs.speed = speed;
         gPrefs.hide_scrollbar = hide;

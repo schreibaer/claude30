@@ -177,7 +177,9 @@ static void build_bridge_menu(void)
         SetMenuItemText(gBridge, (short)(i + 1), s);
         CheckItem(gBridge, (short)(i + 1), rows[i] == gPrefs.current);
     }
-    enable(gSession, kBridgeItem, n >= 2);
+    /* With one row left that is not the current one (its dial string was
+       cleared), the menu is the way to move to it. */
+    enable(gSession, kBridgeItem, n >= 2 || (n == 1 && rows[0] != gPrefs.current));
 }
 
 static void adjust_menus(void)
@@ -248,6 +250,20 @@ static void pump_until_offline(void)
     }
 }
 
+/* Ends every chat on the bridge (which deletes it there) and waits a while
+   for the closes to go out. Used by Quit and by a bridge switch. */
+static void close_chats_and_wait(void)
+{
+    unsigned long until = TickCount() + QUIT_WAIT_TICKS;
+    EventRecord ev;
+    session_close_chats();
+    while (session_online() && session_chats_closing() && TickCount() < until) {
+        session_pump();
+        if (WaitNextEvent(updateMask, &ev, 1, NULL) && ev.what == updateEvt)
+            app_update((WindowPtr)ev.message);
+    }
+}
+
 static void quit_app(void)
 {
     if (!filewin_settle(0, true))
@@ -256,16 +272,7 @@ static void quit_app(void)
     session_setup_cancel();
     if (session_online()) {
         /* A chat is deleted by the bridge when it ends: say so before hanging up. */
-        session_close_chats();
-        {
-            unsigned long until = TickCount() + QUIT_WAIT_TICKS;
-            EventRecord ev;
-            while (session_online() && session_chats_closing() && TickCount() < until) {
-                session_pump();
-                if (WaitNextEvent(updateMask, &ev, 1, NULL) && ev.what == updateEvt)
-                    app_update((WindowPtr)ev.message);
-            }
-        }
+        close_chats_and_wait();
         session_disconnect();
         pump_until_offline();
     }
@@ -310,16 +317,7 @@ static void switch_bridge(short row)
     if (!filewin_settle(0, true))        /* saves run before hanging up; Cancel stops the switch */
         return;
     if (session_online()) {
-        session_close_chats();           /* the bridge deletes a chat when it ends */
-        {
-            unsigned long until = TickCount() + QUIT_WAIT_TICKS;
-            EventRecord ev;
-            while (session_online() && session_chats_closing() && TickCount() < until) {
-                session_pump();
-                if (WaitNextEvent(updateMask, &ev, 1, NULL) && ev.what == updateEvt)
-                    app_update((WindowPtr)ev.message);
-            }
-        }
+        close_chats_and_wait();          /* the bridge deletes a chat when it ends */
     }
     session_disconnect();                /* also ends a redial countdown or a modem check */
     pump_until_offline();

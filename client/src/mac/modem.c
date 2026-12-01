@@ -407,6 +407,12 @@ static void cfg_done(void *ctx, const McResult *r)
         if ((gSetup.report || r->switched) && tabs_front())
             note(tabs_front(), text);
         if (dial) {              /* the port is open at the wanted speed */
+            char why[160];
+            if (dial_missing(why, sizeof(why))) {   /* Settings cleared it while the check ran */
+                serial_close();
+                queue_alert(kAlertNote, why);
+                return;
+            }
             prefs_dial_cstr(number, sizeof(number));
             proto_connect(&gProto, number, TickCount());
         }

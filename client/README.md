@@ -79,14 +79,14 @@ Each tab keeps its conversation's resume token in the preferences, so every tab 
 
 For a work machine and a home machine (or a Raspberry Pi) that each run their own bridge, so each uses its own Claude subscription and nothing is shared between them. Settings has a table of four rows, each a **bridge name** and a **dial string**. Give each host a row, for example `Work` with `ATDT10.1.2.3:2324` and `Private` with `ATDT192.168.0.20:2324` (`ATDT<ip>:<port>` works without a stored alias on the WiFi232). A row with no dial string is unused.
 
-- **Session > Bridge** lists the rows that have a dial string, with a check mark on the current one. It is dimmed until two rows are set up. Picking another bridge hangs up, brings back that bridge's own tabs and dials it. Picking the current bridge while not connected connects.
+- **Session > Bridge** lists the rows that have a dial string, with a check mark on the current one. It is dimmed until two rows are set up (or the only row with a dial string is not the current bridge). Picking another bridge hangs up, brings back that bridge's own tabs and dials it. Picking the current bridge while not connected connects.
 - **Each bridge has its own tabs.** Their projects, resume tokens, models, efforts and Stream Answers settings are remembered per bridge, so switching back to Work shows the Work tabs, which say "Reconnected. The conversation continues." The bridge you leave keeps its conversations for 30 days as usual, because the tabs are not closed on the host.
 - **A tab that is still working** (or waiting for an answer to a permission request) makes Claude30 ask first: switching cuts its answer off. Chat tabs end on the bridge, as on Quit. Open file windows are asked about and closed, as on Disconnect. Terminal tabs ask for their own PIN on the new bridge; the PIN you typed for the old one is forgotten.
 - **Connect, the automatic redial and the Redial alert always dial the current bridge.** The status line adds its name ("Dialing Work…", "connected to Work at 57,600") once two bridges are set up, and stays as it was with one.
 - **Speed and port are shared**, because they belong to the WiFi232. Claude30 sends no new AT commands for this and saves nothing on the modem.
 - **Going back to an older Claude30** keeps only the current dial string. Its first save of the settings drops the other bridges and every remembered tab set.
 
-Toolbox calls: Menu Manager (`GetMenu`, `InsertMenu` for the submenu, `SetItemCmd` with command character 0x1B and `SetItemMark` with the submenu's ID, `AppendMenu`, `SetMenuItemText`, `DeleteMenuItem`, `CheckItem`), Dialog Manager (`CautionAlert`, `ParamText`, eight more `EditText` items in Settings). Hierarchical menus are in every System 7. The Settings preferences file grows from about 0.9 KB to about 4 KB. Not run on a real SE/30 or an emulator yet.
+Toolbox calls: Menu Manager (`GetMenu`, `InsertMenu` for the submenu, `SetItemCmd` with command character 0x1B and `SetItemMark` with the submenu's ID, `AppendMenu`, `SetMenuItemText`, `DeleteMenuItem`, `CheckItem`), Dialog Manager (`CautionAlert`, `ParamText`, seven more `EditText` items in Settings). Hierarchical menus are in every System 7. The Settings preferences file grows from about 0.9 KB to about 4 KB. Not run on a real SE/30 or an emulator yet.
 
 ### Tabs
 
