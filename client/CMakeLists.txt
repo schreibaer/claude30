@@ -24,6 +24,7 @@ add_application(Claude30
     src/core/permsum.c
     src/core/fold.c
     src/core/chatlabel.c
+    src/core/bridges.c
     src/core/find.c
     src/core/usage.c
     src/core/rules.c
