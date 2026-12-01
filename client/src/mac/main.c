@@ -29,6 +29,7 @@
 #include <TextUtils.h>
 #include <ToolUtils.h>
 #include <Windows.h>
+#include <stdio.h>
 #include <string.h>
 
 #define QUIT_WAIT_TICKS (20 * 60)
@@ -38,7 +39,9 @@
 #define kResumeFlag           0x01
 
 static Boolean gQuit;
-static MenuHandle gFile, gEdit, gSession, gWindow;
+static MenuHandle gFile, gEdit, gSession, gWindow, gBridge;
+static short gBridgeRows[BRIDGES_MAX];   /* the Settings row behind each Bridge submenu item */
+#define kHierMenuCmd 0x1B                /* an item's command char that says "this item has a submenu" */
 static Boolean gOpenShown = true;    /* File > Open Project File is in the menu */
 
 static void init_toolbox(void)
@@ -66,6 +69,12 @@ static void init_menus(void)
     gEdit = GetMenuHandle(kEditMenu);
     gSession = GetMenuHandle(kSessionMenu);
     gWindow = GetMenuHandle(kWindowMenu);
+    gBridge = GetMenu(kBridgeMenu);
+    if (gBridge) {
+        InsertMenu(gBridge, -1);         /* a submenu: in the list, not in the bar */
+        SetItemCmd(gSession, kBridgeItem, kHierMenuCmd);
+        SetItemMark(gSession, kBridgeItem, kBridgeMenu);
+    }
     DrawMenuBar();
 }
 
@@ -147,6 +156,32 @@ static void build_window_menu(void)
     }
 }
 
+/* Session > Bridge: one item per bridge with a dial string, the current one
+   checked. The item is dimmed until a second bridge is set up in Settings. */
+static void build_bridge_menu(void)
+{
+    short rows[BRIDGES_MAX], n, i;
+    Str255 s;
+    char label[BRIDGE_NAME_MAX + 12];
+    if (!gBridge)
+        return;
+    for (i = CountMItems(gBridge); i >= 1; i--)
+        DeleteMenuItem(gBridge, i);
+    n = prefs_bridge_rows(rows);
+    for (i = 0; i < n; i++) {
+        gBridgeRows[i] = rows[i];
+        prefs_bridge_label(rows[i], label, sizeof(label));
+        s[0] = (unsigned char)strlen(label);
+        memcpy(s + 1, label, s[0]);
+        AppendMenu(gBridge, "\px");     /* text set below: no metacharacters */
+        SetMenuItemText(gBridge, (short)(i + 1), s);
+        CheckItem(gBridge, (short)(i + 1), rows[i] == gPrefs.current);
+    }
+    /* With one row left that is not the current one (its dial string was
+       cleared), the menu is the way to move to it. */
+    enable(gSession, kBridgeItem, n >= 2 || (n == 1 && rows[0] != gPrefs.current));
+}
+
 static void adjust_menus(void)
 {
     LinkState s = session_link_state();
@@ -168,6 +203,7 @@ static void adjust_menus(void)
     CheckItem(gFile, file_item(kCompactItem), window_input_compact());
     enable(gFile, file_item(kQuitItem), true);
 
+    build_bridge_menu();
     enable(gSession, kConnectItem, s == ST_IDLE);
     enable(gSession, kDisconnectItem, (s != ST_IDLE && s != ST_HANGUP) || session_redial_pending()
            || session_setup_active());
@@ -214,6 +250,20 @@ static void pump_until_offline(void)
     }
 }
 
+/* Ends every chat on the bridge (which deletes it there) and waits a while
+   for the closes to go out. Used by Quit and by a bridge switch. */
+static void close_chats_and_wait(void)
+{
+    unsigned long until = TickCount() + QUIT_WAIT_TICKS;
+    EventRecord ev;
+    session_close_chats();
+    while (session_online() && session_chats_closing() && TickCount() < until) {
+        session_pump();
+        if (WaitNextEvent(updateMask, &ev, 1, NULL) && ev.what == updateEvt)
+            app_update((WindowPtr)ev.message);
+    }
+}
+
 static void quit_app(void)
 {
     if (!filewin_settle(0, true))
@@ -222,16 +272,7 @@ static void quit_app(void)
     session_setup_cancel();
     if (session_online()) {
         /* A chat is deleted by the bridge when it ends: say so before hanging up. */
-        session_close_chats();
-        {
-            unsigned long until = TickCount() + QUIT_WAIT_TICKS;
-            EventRecord ev;
-            while (session_online() && session_chats_closing() && TickCount() < until) {
-                session_pump();
-                if (WaitNextEvent(updateMask, &ev, 1, NULL) && ev.what == updateEvt)
-                    app_update((WindowPtr)ev.message);
-            }
-        }
+        close_chats_and_wait();
         session_disconnect();
         pump_until_offline();
     }
@@ -244,6 +285,48 @@ static void quit_app(void)
         }
     }
     gQuit = true;
+}
+
+/* Session > Bridge > name. The current bridge just connects (while idle).
+   Another one hangs up, parks the tabs under the old bridge, brings back the
+   new bridge's tabs and dials it. Nothing is sent to the WiFi232 but the
+   usual dial, and nothing is saved on it. */
+static void switch_bridge(short row)
+{
+    short busy;
+    if (row == gPrefs.current) {
+        if (!session_online() && !session_redial_pending() && !session_setup_active())
+            session_connect();
+        return;
+    }
+    busy = session_working_tabs();
+    if (busy > 0) {
+        char what[160], label[BRIDGE_NAME_MAX + 12];
+        Str255 pstr;
+        prefs_bridge_label(row, label, sizeof(label));
+        if (busy == 1)
+            snprintf(what, sizeof(what), "Switch to %s? A tab is still working", label);
+        else
+            snprintf(what, sizeof(what), "Switch to %s? %d tabs are still working", label, busy);
+        pstr[0] = (unsigned char)strlen(what);
+        memcpy(pstr + 1, what, pstr[0]);
+        ParamText(pstr, "\p", "\p", "\p");
+        if (CautionAlert(kSwitchBusyAlert, NULL) != 1)
+            return;
+    }
+    if (!filewin_settle(0, true))        /* saves run before hanging up; Cancel stops the switch */
+        return;
+    if (session_online()) {
+        close_chats_and_wait();          /* the bridge deletes a chat when it ends */
+    }
+    session_disconnect();                /* also ends a redial countdown or a modem check */
+    pump_until_offline();
+    if (session_online()) {              /* the hang-up did not finish: change nothing */
+        session_note("Could not hang up. Try Disconnect, then choose the bridge again.");
+        return;
+    }
+    session_bridge_swap(row);
+    session_connect();
 }
 
 static void disconnect(void)
@@ -485,6 +568,10 @@ static void do_menu(long choice)
         break;
     case kWindowMenu:
         choose_window_item(item);
+        break;
+    case kBridgeMenu:
+        if (item >= 1 && item <= BRIDGES_MAX)
+            switch_bridge(gBridgeRows[item - 1]);
         break;
     }
     HiliteMenu(0);

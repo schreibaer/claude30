@@ -191,6 +191,18 @@ static void queue_alert(short kind, const char *msg)
     copy_text(gAlertMsg, sizeof(gAlertMsg), msg, (long)strlen(msg));
 }
 
+/* The current bridge has a dial string. Without one, says so (a note alert)
+   and returns false; redial_now and the link test also use it. */
+static Boolean dial_missing(char *why, long max)
+{
+    char label[BRIDGE_NAME_MAX + 12];
+    if (gPrefs.dial[0])
+        return false;
+    prefs_bridge_label(gPrefs.current, label, sizeof(label));
+    snprintf(why, (size_t)max, "No dial string for %s. Set it in Settings.", label);
+    return true;
+}
+
 static Boolean in_project_list(const char *name)
 {
     short i, n = (short)proto_nprojects(&gProto);
@@ -297,15 +309,18 @@ static void setup_start(Boolean wifi, Boolean dial);
 
 static void redial_now(void)
 {
-    char dial[64];
+    char dial[64], why[160];
     gRedial.dialing = true;
     gSetup.retry_used = false;
+    if (dial_missing(why, sizeof(why))) {
+        redial_failed(why, (long)strlen(why));
+        return;
+    }
     if (gSetup.check_needed) {      /* the speed was changed while the link was up */
         setup_start(false, true);
         return;
     }
     if (!open_port()) {
-        char why[160];
         copy_text(why, sizeof(why), gAlertMsg, (long)strlen(gAlertMsg));
         gAlert = kAlertNone;
         redial_failed(why, (long)strlen(why));
@@ -392,6 +407,12 @@ static void cfg_done(void *ctx, const McResult *r)
         if ((gSetup.report || r->switched) && tabs_front())
             note(tabs_front(), text);
         if (dial) {              /* the port is open at the wanted speed */
+            char why[160];
+            if (dial_missing(why, sizeof(why))) {   /* Settings cleared it while the check ran */
+                serial_close();
+                queue_alert(kAlertNote, why);
+                return;
+            }
             prefs_dial_cstr(number, sizeof(number));
             proto_connect(&gProto, number, TickCount());
         }
@@ -827,6 +848,15 @@ static void on_event(void *ctx, int sid, EventKind k, const char *t, long n)
 
 /* ---- status line --------------------------------------------------------- */
 
+/* lead + the bridge's name, or nothing while there is no name to show. */
+static void bridge_phrase(char *out, short max, const char *lead, const char *tag)
+{
+    if (tag[0])
+        snprintf(out, (size_t)max, "%s%s", lead, tag);
+    else
+        out[0] = 0;
+}
+
 static void front_status(Tab *t, char *s, short max)
 {
     long quiet;
@@ -848,8 +878,13 @@ static void front_status(Tab *t, char *s, short max)
                      t->project);
             break;
         }
-        snprintf(s, max, "%s: connected at %s%s. Type a prompt and press Return.",
-                 t->project, serial_speed_name(serial_open_speed(gPrefs.speed)), serial_route_name());
+        {
+            char tag[BRIDGE_NAME_MAX + 12], to[BRIDGE_NAME_MAX + 16];
+            prefs_bridge_tag(tag, sizeof(tag));
+            bridge_phrase(to, sizeof(to), " to ", tag);
+            snprintf(s, max, "%s: connected%s at %s%s. Type a prompt and press Return.",
+                     t->project, to, serial_speed_name(serial_open_speed(gPrefs.speed)), serial_route_name());
+        }
         break;
     case SS_BUSY:
         quiet = proto_silence_secs(&gProto);
@@ -876,6 +911,10 @@ static void update_status(void)
     Tab *front = tabs_front(), *wait = NULL, *t;
     short i, waiting = 0;
     Boolean ready = false;
+    char tag[BRIDGE_NAME_MAX + 12], sp[BRIDGE_NAME_MAX + 16];   /* the bridge's name, once two are set up */
+
+    prefs_bridge_tag(tag, sizeof(tag));
+    bridge_phrase(sp, sizeof(sp), " ", tag);
 
     for (i = 0; i < tabs_count(); i++) {
         t = tabs_at(i);
@@ -894,8 +933,8 @@ static void update_status(void)
             long left = ((long)(gRedial.due - TickCount()) + TICKS_PER_SEC - 1) / TICKS_PER_SEC;
             if (left < 0)
                 left = 0;
-            snprintf(s, sizeof(s), "Link lost. Redialing in %ld:%02ld (try %d of %d). Cmd-D cancels.",
-                     left / 60, left % 60, gRedial.attempt + 1, REDIAL_TRIES);
+            snprintf(s, sizeof(s), "Link lost. Redialing%s in %ld:%02ld (try %d of %d). Cmd-D cancels.",
+                     sp, left / 60, left % 60, gRedial.attempt + 1, REDIAL_TRIES);
         } else if (gSetup.last[0]) {
             copy_text(s, sizeof(s), gSetup.last, (long)strlen(gSetup.last));
         } else {
@@ -904,12 +943,15 @@ static void update_status(void)
         break;
     case ST_DIALING:
         if (gRedial.active)
-            snprintf(s, sizeof(s), "Redialing\xC9 (try %d of %d)", gRedial.attempt + 1, REDIAL_TRIES);
+            snprintf(s, sizeof(s), "Redialing%s\xC9 (try %d of %d)", sp, gRedial.attempt + 1, REDIAL_TRIES);
         else
-            strcpy(s, "Dialing\xC9");
+            snprintf(s, sizeof(s), "Dialing%s\xC9", sp);
         break;
     case ST_HANDSHAKE:
-        strcpy(s, "Connected; waiting for the bridge\xC9");
+        if (tag[0])
+            snprintf(s, sizeof(s), "Connected to %s; waiting for the bridge\xC9", tag);
+        else
+            strcpy(s, "Connected; waiting for the bridge\xC9");
         break;
     case ST_CLOSING:
         strcpy(s, "Disconnecting\xC9");
@@ -1060,15 +1102,13 @@ void session_stream_toggle(void)
     remember_tabs();
 }
 
-void session_init(void)
+/* The remembered tabs of the current bridge come back with empty
+   transcripts; Connect opens them. */
+static void build_remembered_tabs(void)
 {
     short i;
     char name[64];
     Tab *t;
-    proto_init(&gProto, on_event, on_send, NULL);
-    modemcfg_init(&gCfg, on_send, cfg_port, cfg_done, cfg_step, NULL);
-    /* The remembered tabs come back with empty transcripts; Connect opens
-       them. */
     for (i = 0; i < gPrefs.ntabs; i++) {
         copy_text(name, sizeof(name), (const char *)gPrefs.tabs[i] + 1, gPrefs.tabs[i][0]);
         if (!name[0] || strcmp(name, CHAT_WIRE_NAME) == 0
@@ -1095,8 +1135,59 @@ void session_init(void)
     }
     if (tabs_count() > 0)
         tabs_set_front(tabs_at(0));
+}
+
+void session_init(void)
+{
+    proto_init(&gProto, on_event, on_send, NULL);
+    modemcfg_init(&gCfg, on_send, cfg_port, cfg_done, cfg_step, NULL);
+    build_remembered_tabs();
     window_show_tab(tabs_front());
     window_draw_tabs();
+}
+
+/* ---- switching bridges ---------------------------------------------------- */
+
+short session_working_tabs(void)
+{
+    short i, n = 0;
+    for (i = 0; i < tabs_count(); i++)
+        if (session_tab_busy(tabs_at(i)) || session_tab_waiting(tabs_at(i)))
+            n++;
+    return n;
+}
+
+/* Closes every tab on the Mac only: no close goes to the bridge, so it keeps
+   the conversations' resume records. The link is already down. */
+static void free_all_tabs(void)
+{
+    while (tabs_count() > 0) {
+        Tab *t = tabs_at(0);
+        permdlg_request_close(&t->perm);
+        window_append(t);                /* the last lines reach its log */
+        logwin_tab_closed(t->sid);
+        window_tab_free(t);
+        tabs_remove(t);
+    }
+}
+
+void session_bridge_swap(short row)
+{
+    remember_tabs();                     /* the old bridge's tabs, in the live fields */
+    free_all_tabs();
+    prefs_switch_bridge(row);
+    gRedial.active = false;
+    gSetup.last[0] = 0;
+    /* Each bridge asks for its own terminal PIN. After a lost link no close
+       came to clear it, so clear it here. */
+    memset(gPin, 0, sizeof(gPin));
+    gPinOk = gPinSent = gPinGot = false;
+    build_remembered_tabs();
+    window_show_tab(tabs_front());
+    filewin_show_tab(tabs_front() ? tabs_front()->sid : 0);
+    logwin_show_tab(tabs_front() ? tabs_front()->sid : 0);
+    window_draw_tabs();
+    update_status();
 }
 
 Proto *session_proto(void)
@@ -1154,7 +1245,11 @@ static Boolean open_port(void)
 
 void session_connect(void)
 {
-    char dial[64];
+    char dial[64], why[160];
+    if (gProto.state == ST_IDLE && !gSetup.active && dial_missing(why, sizeof(why))) {
+        queue_alert(kAlertNote, why);
+        return;
+    }
     if (gSetup.active) {         /* the WiFi232 is being set up: dial when it is done */
         gSetup.dial_waiting = true;
         return;
@@ -1850,8 +1945,15 @@ const char *session_waiting_project(void)
 
 void session_linktest_start(long minutes)
 {
+    char why[160];
     memset(&gLink, 0, sizeof(gLink));
-    if (gProto.state != ST_IDLE || gSetup.active || !open_port())
+    if (gProto.state != ST_IDLE || gSetup.active)
+        return;
+    if (dial_missing(why, sizeof(why))) {
+        queue_alert(kAlertNote, why);
+        return;
+    }
+    if (!open_port())
         return;
     gLink.active = true;
     gLinkSession = true;

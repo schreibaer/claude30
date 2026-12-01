@@ -41,6 +41,7 @@ ITEMS = {
     "kSettingsItem": ("kEditMenu", "Settings"),
     "kConnectItem": ("kSessionMenu", "Connect"),
     "kDisconnectItem": ("kSessionMenu", "Disconnect"),
+    "kBridgeItem": ("kSessionMenu", "Bridge"),
     "kStopItem": ("kSessionMenu", "Stop"),
     "kPrevPromptItem": ("kSessionMenu", "Previous Prompt"),
     "kNextPromptItem": ("kSessionMenu", "Next Prompt"),
@@ -166,6 +167,45 @@ class MenuResourceTests(unittest.TestCase):
         for kind, r, text in items:
             self.assertLessEqual(r[2], bottom - top, f"{text or kind!r} falls below the dialog")
             self.assertLessEqual(r[3], right - lft, f"{text or kind!r} falls off the right edge")
+
+    def test_settings_dialog_has_a_table_of_four_bridges(self):
+        items = settings_items()
+        defs = dict(re.findall(r"#define\s+(kSet\w+)\s+(\d+)", open(HDR).read()))
+        name0, dial0, more = int(defs["kSetName0"]), int(defs["kSetDial"]), int(defs["kSetDialMore"])
+        names = [items[name0 - 1 + i] for i in range(4)]
+        dials = [items[dial0 - 1]] + [items[more - 1 + i] for i in range(3)]
+        for (nk, nr, _), (dk, dr, _) in zip(names, dials):
+            self.assertEqual((nk, dk), ("EditText", "EditText"))
+            self.assertEqual((nr[0], nr[2]), (dr[0], dr[2]), "a row's two fields line up")
+            self.assertLess(nr[3], dr[1], "the name field ends before the dial string field")
+        tops = [n[1][0] for n in names]
+        self.assertEqual(tops, sorted(tops))
+        label = items[int(defs["kSetDialLabel"]) - 1]
+        self.assertEqual(label[0], "StaticText")
+        # No two items of the dialog overlap, so none is erased when another redraws.
+        for i, (_, a, ta) in enumerate(items):
+            for _, b, tb in items[i + 1:]:
+                self.assertFalse(overlaps(a, b), f"{ta!r} {a} overlaps {tb!r} {b}")
+        src = open(RSRC, encoding="mac_roman").read()
+        top, _, bottom, _ = map(int, re.search(
+            r"resource 'DLOG' \(kSettingsDialog\) \{\s*\{\s*(\d+),\s*(\d+),\s*(\d+),\s*(\d+)", src).groups())
+        self.assertGreaterEqual(top, 22, "the dialog must clear the menu bar")
+        self.assertLessEqual(bottom, 334)
+
+    def test_bridge_submenu_and_busy_alert_exist(self):
+        found = menus()
+        self.assertIn("kBridgeMenu", found)
+        self.assertEqual(found["kBridgeMenu"][1], [], "filled at run time")
+        src = open(RSRC, encoding="mac_roman").read()
+        m = re.search(r"resource 'DITL' \(kSwitchBusyAlert\)", src)
+        self.assertTrue(m)
+        self.assertEqual(button_overlaps(dialog_items()["kSwitchBusyAlert"]), [])
+        ids = re.findall(r"#define\s+(k\w+(?:Alert|Dialog|Menu))\s+(\d+)", open(HDR).read())
+        by_kind = {}
+        for name, n in ids:
+            kind = "menu" if name.endswith("Menu") else "dialog"
+            self.assertNotIn((kind, n), by_kind, f"{name} reuses the id of {by_kind.get((kind, n))}")
+            by_kind[(kind, n)] = name
 
     def test_overlap_check_catches_the_old_permission_hint(self):
         src = open(RSRC, encoding="mac_roman").read()

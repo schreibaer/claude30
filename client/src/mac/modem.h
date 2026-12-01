@@ -32,6 +32,13 @@ void session_line_changed(short old_speed);
 Boolean session_setup_active(void);
 void session_setup_cancel(void);
 void session_connect(void);
+/* Switching bridges (Session > Bridge). The caller has settled the file
+   windows and hung up. Parks the tabs under the old bridge, makes row the
+   current bridge with its own remembered tabs and forgets the terminal PIN;
+   session_connect then dials it. */
+void session_bridge_swap(short row);
+/* How many tabs have a turn running or wait for a permission answer. */
+short session_working_tabs(void);
 /* Disconnect: dirty file windows are settled first (the caller asks). */
 void session_disconnect(void);
 /* Reads the port, runs the core and draws. Called on every event-loop pass

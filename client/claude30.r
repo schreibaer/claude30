@@ -83,10 +83,11 @@ resource 'MENU' (kEditMenu) {
 };
 
 resource 'MENU' (kSessionMenu) {
-	kSessionMenu, textMenuProc, 0x7FFDEF77, enabled, "Session",
+	kSessionMenu, textMenuProc, 0x7FFBDEEF, enabled, "Session",
 	{
 		"Connect", noIcon, "K", noMark, plain;
 		"Disconnect", noIcon, "D", noMark, plain;
+		"Bridge", noIcon, noKey, noMark, plain;
 		"Stop", noIcon, ".", noMark, plain;
 		"-", noIcon, noKey, noMark, plain;
 		"Previous Prompt (Cmd-Up)", noIcon, noKey, noMark, plain;
@@ -104,6 +105,14 @@ resource 'MENU' (kSessionMenu) {
 		"Show Changes", noIcon, noKey, noMark, plain;
 		"-", noIcon, noKey, noMark, plain;
 		"Link Test\0xC9", noIcon, noKey, noMark, plain
+	}
+};
+
+/* Filled at run time: one item per bridge named in Settings. It hangs off
+   Session > Bridge (main.c sets that item's submenu mark). */
+resource 'MENU' (kBridgeMenu) {
+	kBridgeMenu, textMenuProc, allEnabled, enabled, "Bridge",
+	{
 	}
 };
 
@@ -165,29 +174,39 @@ resource 'DITL' (kRedialAlert) {
 /* ---- Settings ------------------------------------------------------------ */
 
 resource 'DLOG' (kSettingsDialog) {
-	{ 50, 80, 322, 432 },
+	{ 28, 80, 332, 432 },
 	dBoxProc, invisible, noGoAway, 0,
 	kSettingsDialog, "", alertPositionMainScreen
 };
 
+/* Items 8 and 16 to 23 are the bridge table: Name and Dial string columns,
+   four rows. Items 1 to 15 keep the numbers they had before the table. */
 resource 'DITL' (kSettingsDialog) {
 	{
-		{ 242, 262, 262, 332 }, Button { enabled, "OK" };
-		{ 242, 172, 262, 242 }, Button { enabled, "Cancel" };
+		{ 274, 262, 294, 332 }, Button { enabled, "OK" };
+		{ 274, 172, 294, 242 }, Button { enabled, "Cancel" };
 		{ 30, 20, 46, 170 }, RadioButton { enabled, "Modem port" };
 		{ 50, 20, 66, 170 }, RadioButton { enabled, "Printer port" };
 		{ 50, 190, 66, 330 }, RadioButton { enabled, "57,600 baud" };
 		{ 70, 190, 86, 330 }, RadioButton { enabled, "38,400 baud" };
 		{ 90, 190, 106, 330 }, RadioButton { enabled, "19,200 baud" };
-		{ 136, 22, 152, 330 }, EditText { enabled, "" };
+		{ 134, 140, 150, 330 }, EditText { enabled, "" };
 		{ 10, 20, 26, 170 }, StaticText { disabled, "Port" };
 		{ 10, 190, 26, 330 }, StaticText { disabled, "Speed" };
-		{ 114, 20, 130, 330 }, StaticText { disabled, "Dial string, sent to the modem as typed" };
-		{ 186, 20, 234, 340 }, StaticText { disabled,
-			"The speed must match the WiFi232 and run.sh --baud. Port, speed and dial string apply at the next Connect." };
-		{ 162, 20, 178, 170 }, CheckBox { enabled, "Hide scroll bar" };
-		{ 162, 190, 178, 330 }, CheckBox { enabled, "Hide cost" };
+		{ 114, 20, 130, 130 }, StaticText { disabled, "Bridge name" };
+		{ 236, 20, 268, 340 }, StaticText { disabled,
+			"The speed must match the WiFi232 and run.sh --baud. Changes apply at the next Connect." };
+		{ 214, 20, 230, 170 }, CheckBox { enabled, "Hide scroll bar" };
+		{ 214, 190, 230, 330 }, CheckBox { enabled, "Hide cost" };
 		{ 30, 190, 46, 330 }, RadioButton { enabled, "115,200 baud" };
+		{ 134, 20, 150, 130 }, EditText { enabled, "" };
+		{ 154, 20, 170, 130 }, EditText { enabled, "" };
+		{ 174, 20, 190, 130 }, EditText { enabled, "" };
+		{ 194, 20, 210, 130 }, EditText { enabled, "" };
+		{ 154, 140, 170, 330 }, EditText { enabled, "" };
+		{ 174, 140, 190, 330 }, EditText { enabled, "" };
+		{ 194, 140, 210, 330 }, EditText { enabled, "" };
+		{ 114, 140, 130, 330 }, StaticText { disabled, "Dial string, sent as typed" };
 	}
 };
 
@@ -261,6 +280,23 @@ resource 'DITL' (kCloseBusyAlert) {
 		{ 74, 180, 94, 260 }, Button { enabled, "Cancel" };
 		{ 10, 60, 64, 350 }, StaticText { disabled,
 			"^0. Close the tab and stop it?" };
+		{ 10, 14, 42, 46 }, Icon { disabled, 2 };
+	}
+};
+
+resource 'ALRT' (kSwitchBusyAlert) {
+	{ 80, 76, 186, 436 },
+	kSwitchBusyAlert,
+	{ Cancel, visible, silent; Cancel, visible, silent; Cancel, visible, silent; Cancel, visible, silent },
+	alertPositionMainScreen
+};
+
+resource 'DITL' (kSwitchBusyAlert) {
+	{
+		{ 74, 270, 94, 350 }, Button { enabled, "Switch" };
+		{ 74, 180, 94, 260 }, Button { enabled, "Cancel" };
+		{ 10, 60, 64, 350 }, StaticText { disabled,
+			"^0. Switching hangs up and cuts off what it is writing." };
 		{ 10, 14, 42, 46 }, Icon { disabled, 2 };
 	}
 };

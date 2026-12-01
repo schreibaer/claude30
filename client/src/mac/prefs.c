@@ -22,10 +22,18 @@ static const unsigned char kPrefsName[] = "\pClaude30 Prefs";
 #define PREFS_V6_SIZE ((long)offsetof(Prefs, streams))
 #define PREFS_V7_SIZE ((long)offsetof(Prefs, hide_cost))
 #define PREFS_V8_SIZE ((long)offsetof(Prefs, kinds))
+#define PREFS_V9_SIZE ((long)offsetof(Prefs, current))
 
 /* Folder Manager selectors; Multiversal has FindFolder but not these names. */
 #define kOnSystemDiskVol  ((short)0x8000)
 #define kCreateFolderNow  true
+
+/* dial mirrors dials[current]. It stays in the record because versions 1-9
+   (and an older Claude30 reading this file) know only that field. */
+static void sync_dial(void)
+{
+    memcpy(gPrefs.dial, gPrefs.dials[gPrefs.current], gPrefs.dials[gPrefs.current][0] + 1);
+}
 
 static void prefs_defaults(void)
 {
@@ -34,6 +42,8 @@ static void prefs_defaults(void)
     gPrefs.port = kPortModem;
     gPrefs.speed = kSpeed57600;
     memcpy(gPrefs.dial, "\pATDTbridge", 11);
+    memcpy(gPrefs.names[0], "\pBridge", 7);
+    memcpy(gPrefs.dials[0], gPrefs.dial, gPrefs.dial[0] + 1);
 }
 
 static OSErr prefs_spec(FSSpec *spec)
@@ -64,6 +74,8 @@ void prefs_load(void)
         short i;
         if (((Prefs *)*h)->version == PREFS_VERSION && GetHandleSize(h) == sizeof(Prefs)) {
             memcpy(&gPrefs, *h, sizeof(Prefs));
+        } else if (((Prefs *)*h)->version == 9 && GetHandleSize(h) >= PREFS_V9_SIZE) {
+            memcpy(&gPrefs, *h, PREFS_V9_SIZE);   /* version 9: one bridge */
         } else if (((Prefs *)*h)->version == 8 && GetHandleSize(h) >= PREFS_V8_SIZE) {
             memcpy(&gPrefs, *h, PREFS_V8_SIZE);   /* version 8: no terminals */
         } else if (((Prefs *)*h)->version == 7 && GetHandleSize(h) >= PREFS_V7_SIZE) {
@@ -101,6 +113,33 @@ void prefs_load(void)
             gPrefs.streams[i] = gPrefs.streams[i] != 0;
             gPrefs.kinds[i] = gPrefs.kinds[i] != 0;
         }
+        if (((Prefs *)*h)->version < 10) {    /* the one dial string becomes the first bridge */
+            gPrefs.current = 0;
+            memcpy(gPrefs.names[0], "\pBridge", 7);
+            memcpy(gPrefs.dials[0], gPrefs.dial, gPrefs.dial[0] + 1);
+        }
+        if (gPrefs.current < 0 || gPrefs.current >= BRIDGES_MAX)
+            gPrefs.current = 0;
+        for (i = 0; i < BRIDGES_MAX; i++) {
+            ParkedTabs *p = &gPrefs.parked[i];
+            short k;
+            if (gPrefs.names[i][0] > BRIDGE_NAME_MAX)
+                gPrefs.names[i][0] = BRIDGE_NAME_MAX;
+            if (gPrefs.dials[i][0] > BRIDGE_DIAL_MAX)
+                gPrefs.dials[i][0] = BRIDGE_DIAL_MAX;
+            if (p->ntabs < 0 || p->ntabs > PREFS_TABS)
+                p->ntabs = 0;
+            for (k = 0; k < PREFS_TABS; k++) {
+                if (p->tabs[k][0] > 63)
+                    p->tabs[k][0] = 63;
+                p->tokens[k][16] = 0;
+                p->models[k][31] = 0;
+                p->efforts[k][7] = 0;
+                p->streams[k] = p->streams[k] != 0;
+                p->kinds[k] = p->kinds[k] != 0;
+            }
+        }
+        sync_dial();
         if (gPrefs.speed < kSpeed57600 || gPrefs.speed > kSpeed115200)
             gPrefs.speed = kSpeed57600;
         if (gPrefs.port != kPortPrinter)
@@ -215,6 +254,82 @@ void prefs_dial_cstr(char *out, short max)
     out[n] = 0;
 }
 
+/* ---- bridges ------------------------------------------------------------ */
+
+static void pstr_to_c(const unsigned char *p, char *out, short max)
+{
+    short n = p[0];
+    if (n > max - 1)
+        n = max - 1;
+    memcpy(out, p + 1, n);
+    out[n] = 0;
+}
+
+short prefs_bridge_rows(short *rows)
+{
+    char d[BRIDGES_MAX][BRIDGE_DIAL_MAX + 1];
+    const char *dials[BRIDGES_MAX];
+    short i;
+    for (i = 0; i < BRIDGES_MAX; i++) {
+        pstr_to_c(gPrefs.dials[i], d[i], sizeof(d[i]));
+        dials[i] = d[i];
+    }
+    return bridges_used(dials, BRIDGES_MAX, rows);
+}
+
+void prefs_bridge_label(short row, char *out, short max)
+{
+    char name[BRIDGE_NAME_MAX + 1];
+    if (row < 0 || row >= BRIDGES_MAX) {
+        if (max > 0)
+            out[0] = 0;
+        return;
+    }
+    pstr_to_c(gPrefs.names[row], name, sizeof(name));
+    bridge_label(out, max, name, row);
+}
+
+void prefs_bridge_tag(char *out, short max)
+{
+    char n[BRIDGES_MAX][BRIDGE_NAME_MAX + 1], d[BRIDGES_MAX][BRIDGE_DIAL_MAX + 1];
+    const char *names[BRIDGES_MAX], *dials[BRIDGES_MAX];
+    short i;
+    for (i = 0; i < BRIDGES_MAX; i++) {
+        pstr_to_c(gPrefs.names[i], n[i], sizeof(n[i]));
+        pstr_to_c(gPrefs.dials[i], d[i], sizeof(d[i]));
+        names[i] = n[i];
+        dials[i] = d[i];
+    }
+    bridge_tag(out, max, names, dials, BRIDGES_MAX, gPrefs.current);
+}
+
+void prefs_switch_bridge(short row)
+{
+    ParkedTabs *to, *from;
+    if (row < 0 || row >= BRIDGES_MAX || row == gPrefs.current)
+        return;
+    from = &gPrefs.parked[gPrefs.current];
+    to = &gPrefs.parked[row];
+    from->ntabs = gPrefs.ntabs;
+    memcpy(from->tabs, gPrefs.tabs, sizeof(from->tabs));
+    memcpy(from->tokens, gPrefs.tokens, sizeof(from->tokens));
+    memcpy(from->models, gPrefs.models, sizeof(from->models));
+    memcpy(from->efforts, gPrefs.efforts, sizeof(from->efforts));
+    memcpy(from->streams, gPrefs.streams, sizeof(from->streams));
+    memcpy(from->kinds, gPrefs.kinds, sizeof(from->kinds));
+    gPrefs.ntabs = to->ntabs;
+    memcpy(gPrefs.tabs, to->tabs, sizeof(gPrefs.tabs));
+    memcpy(gPrefs.tokens, to->tokens, sizeof(gPrefs.tokens));
+    memcpy(gPrefs.models, to->models, sizeof(gPrefs.models));
+    memcpy(gPrefs.efforts, to->efforts, sizeof(gPrefs.efforts));
+    memcpy(gPrefs.streams, to->streams, sizeof(gPrefs.streams));
+    memcpy(gPrefs.kinds, to->kinds, sizeof(gPrefs.kinds));
+    memset(to, 0, sizeof(*to));      /* the live fields hold them now */
+    gPrefs.current = row;
+    sync_dial();
+    prefs_save();
+}
+
 /* ---- Settings dialog ---------------------------------------------------- */
 
 static void set_radio(DialogPtr d, short first, short last, short on)
@@ -251,6 +366,12 @@ static void set_check(DialogPtr d, short item, Boolean on)
     SetControlValue((ControlHandle)h, on);
 }
 
+/* The dialog item holding the dial string of a bridge row. */
+static short dial_item(short row)
+{
+    return row == 0 ? kSetDial : (short)(kSetDialMore + row - 1);
+}
+
 Boolean prefs_dialog(void)
 {
     DialogPtr d = GetNewDialog(kSettingsDialog, NULL, (WindowPtr)-1);
@@ -259,6 +380,7 @@ Boolean prefs_dialog(void)
     Handle h;
     Rect r;
     Str255 s;
+    short row;
 
     if (!d)
         return false;
@@ -266,9 +388,13 @@ Boolean prefs_dialog(void)
     show_speed(d, speed);
     set_check(d, kSetHideBar, hide != 0);
     set_check(d, kSetHideCost, hideCost != 0);
-    GetDialogItem(d, kSetDial, &type, &h, &r);
-    SetDialogItemText(h, gPrefs.dial);
-    SelectDialogItemText(d, kSetDial, 0, 32767);
+    for (row = 0; row < BRIDGES_MAX; row++) {
+        GetDialogItem(d, kSetName0 + row, &type, &h, &r);
+        SetDialogItemText(h, gPrefs.names[row]);
+        GetDialogItem(d, dial_item(row), &type, &h, &r);
+        SetDialogItemText(h, gPrefs.dials[row]);
+    }
+    SelectDialogItemText(d, kSetName0, 0, 32767);
     SetDialogDefaultItem(d, kSetOK);
     SetDialogCancelItem(d, kSetCancel);
     ShowWindow(d);
@@ -293,12 +419,19 @@ Boolean prefs_dialog(void)
         }
     }
     if (hit == kSetOK) {
-        GetDialogItem(d, kSetDial, &type, &h, &r);
-        GetDialogItemText(h, s);
-        if (s[0] > 63)
-            s[0] = 63;
-        if (s[0] > 0)
-            memcpy(gPrefs.dial, s, s[0] + 1);
+        for (row = 0; row < BRIDGES_MAX; row++) {
+            GetDialogItem(d, kSetName0 + row, &type, &h, &r);
+            GetDialogItemText(h, s);
+            if (s[0] > BRIDGE_NAME_MAX)
+                s[0] = BRIDGE_NAME_MAX;
+            memcpy(gPrefs.names[row], s, s[0] + 1);
+            GetDialogItem(d, dial_item(row), &type, &h, &r);
+            GetDialogItemText(h, s);
+            if (s[0] > BRIDGE_DIAL_MAX)
+                s[0] = BRIDGE_DIAL_MAX;
+            memcpy(gPrefs.dials[row], s, s[0] + 1);
+        }
+        sync_dial();
         gPrefs.port = port;
         gPrefs.speed = speed;
         gPrefs.hide_scrollbar = hide;
