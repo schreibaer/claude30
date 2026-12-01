@@ -14,6 +14,7 @@
 #define kEditMenu       130
 #define kSessionMenu    131
 #define kWindowMenu     132
+#define kBridgeMenu     133     /* the submenu of Session > Bridge, filled at run time */
 
 #define kAboutItem      1
 
@@ -40,19 +41,20 @@
 
 #define kConnectItem    1
 #define kDisconnectItem 2
-#define kStopItem       3
-#define kPrevPromptItem 5
-#define kNextPromptItem 6
-#define kFoldItem       7
-#define kNewTabItem     9
-#define kNewChatItem    10
-#define kNewTermItem    11
-#define kCloseTabItem   12
-#define kModelItem      14
-#define kStreamItem     15
-#define kPlanItem       16
-#define kChangesItem    17
-#define kLinkTestItem   19
+#define kBridgeItem     3       /* opens the submenu kBridgeMenu */
+#define kStopItem       4
+#define kPrevPromptItem 6
+#define kNextPromptItem 7
+#define kFoldItem       8
+#define kNewTabItem     10
+#define kNewChatItem    11
+#define kNewTermItem    12
+#define kCloseTabItem   13
+#define kModelItem      15
+#define kStreamItem     16
+#define kPlanItem       17
+#define kChangesItem    18
+#define kLinkTestItem   20
 
 /* Window */
 #define kMainWindow     128
@@ -76,6 +78,7 @@
 #define kFindDialog     144
 #define kRuleDialog     145     /* 144 is the Find dialog */
 #define kPinDialog      146
+#define kSwitchBusyAlert 147    /* 1 Switch, 2 Cancel; ^0 says what is still working */
 
 #define kRedialButton   1
 
@@ -86,10 +89,13 @@
 #define kSet57600       5
 #define kSet38400       6
 #define kSet19200       7
-#define kSetDial        8
+#define kSetDial        8       /* the dial string of bridge row 1; rows 2-4 are kSetDialMore + row - 1 */
 #define kSetHideBar     13
 #define kSetHideCost    14
 #define kSet115200      15      /* the last item in the list, placed first on screen */
+#define kSetName0       16      /* the four bridge names, items 16 to 19 */
+#define kSetDialMore    20      /* the dial strings of bridge rows 2 to 4, items 20 to 22 */
+#define kSetDialLabel   23
 
 #define kPermAllow      1
 #define kPermDeny       2
